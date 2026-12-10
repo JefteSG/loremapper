@@ -115,6 +115,22 @@ describe('borders that meet stay met', () => {
     expect(apart(apply(after, put), [[10, 10], [10, 36], [50, 20]])).toBe(true);
   });
 
+  it('a border closed on itself: the point that closes it, dragged, moves both its ends', () => {
+    const paths = byId(border('r', [[20, 10], [40, 10], [40, 30], [20, 30], [20, 10]]));
+    for (const index of [0, 4]) {
+      const j = junctionAt(paths, 'r', index, lineOf, null);
+      expect(j.partners).toEqual([{ id: 'r', end: index ? 0 : 1 }]);
+      const moved = moveJunction(paths, j, [16, 6], null, lineOf, null);
+      expect(moved.r.points[0]).toEqual([16, 6]);
+      expect(moved.r.points[4]).toEqual([16, 6]);
+      expect(moved.r.points.slice(1, 4)).toEqual(paths.r.points.slice(1, 4));
+    }
+    // (put on what is near, both ends close on it)
+    const j = junctionAt(paths, 'r', 0, lineOf, null);
+    const moved = moveJunction(paths, j, [3, 6], { kind: 'shore', at: [3, 6] }, lineOf, null);
+    expect(moved.r.ends).toEqual([{ kind: 'shore' }, { kind: 'shore' }]);
+  });
+
   it('on a map that goes round, an end beyond the edge goes with the point it stands on', () => {
     const span = 60;
     // a's end at x 2; b drawn on across the edge, its end at x 62 (the same place)

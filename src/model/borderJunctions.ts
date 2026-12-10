@@ -128,6 +128,13 @@ export function junctionAt(paths: Record<string, PathFeature>, id: string, index
         if (Math.hypot(beside(span, v[0], e[0]) - v[0], e[1] - v[1]) < SAME) partners.push({ id: q.id, end });
       }
     }
+    // (a border closed on itself, its first point on its last: the point that closes it is both its ends)
+    const last = p.points.length - 1;
+    const other = index === 0 ? last : index === last ? 0 : -1;
+    if (other >= 0 && last > 1) {
+      const e = p.points[other];
+      if (Math.hypot(beside(span, v[0], e[0]) - v[0], e[1] - v[1]) < SAME) partners.push({ id, end: other ? 1 : 0 });
+    }
   }
   const moving = new Set([id, ...partners.map((e) => e.id)]);
   return { id, index, partners, attached: attachedTo(paths, [...moving], moving, lineOf, span) };
@@ -184,7 +191,8 @@ export function moveJunction(base: Record<string, PathFeature>, j: Junction, at:
     next[j.id] = { ...p, points: pts };
   }
   const ref: BorderEndRef = endRef(end) ?? { kind: 'border', id: j.id };
-  for (const e of j.partners) next[e.id] = putEnd(next[e.id] ?? base[e.id], e.end, at, ref, span);
+  // (the other end of a border closed on itself closes on what this one does)
+  for (const e of j.partners) next[e.id] = putEnd(next[e.id] ?? base[e.id], e.end, at, e.id === j.id ? endRef(end) : ref, span);
   putBack(base, next, j.attached, lineOf, span);
   return next;
 }
