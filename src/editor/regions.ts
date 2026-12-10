@@ -2,7 +2,7 @@ import { t } from '../i18n';
 import { history } from '../model/history';
 import { traceRegions, type TraceGrid, type TracedRegion } from '../model/regionTrace';
 import type { MapDocument, PathFeature, Territory, Vec2 } from '../model/types';
-import { sampleSpline } from '../model/curves';
+import { pathLine } from '../model/curves';
 import { useDoc } from '../store/docStore';
 import { useEditor } from '../store/editorStore';
 import { drawnRows } from '../terrain/drawnHeight';
@@ -45,7 +45,8 @@ function landGrid(model: TerrainModel): TraceGrid {
 }
 
 const borders = (paths: MapDocument['paths']): PathFeature[] => Object.values(paths).filter((p) => p.kind === 'border' && !p.hidden && p.points.length >= 2);
-const borderLines = (paths: MapDocument['paths']): Vec2[][] => borders(paths).map((p) => sampleSpline(p.points, 1, false, 2));
+// (as each is drawn: a smooth curve through its points, or one drawn straight from point to point straight between them)
+const borderLines = (paths: MapDocument['paths']): Vec2[][] => borders(paths).map((p) => pathLine(p, 1, 2));
 
 /** The region around a point: the land as far as the borders and the shore. Null in the sea. */
 export function regionAt(x: number, y: number): TracedRegion | null {
