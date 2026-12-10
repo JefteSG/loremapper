@@ -10,6 +10,8 @@ export const BUILDING_PICK_PX = 6;
 /** How close to a guide (screen px) a road laid straight is drawn to it, and how far about the pointer roads lead the guides at the least. */
 export const GUIDE_PX = 10;
 export const GUIDE_REACH_PX = 160;
+/** How close to another border or to the shore (screen px) a border's end is put on it (see model/borderSnap.ts): a thing to hit, the end put in map cells. */
+export const BORDER_SNAP_PX = 12;
 /** How close to another road (screen px) a road's point stands on it. */
 export const ROAD_SNAP_PX = 12;
 /** How close to a shore or another river (screen px) a river's end snaps to it. */

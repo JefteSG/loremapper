@@ -6,6 +6,7 @@ import { editor } from '../editor/Editor';
 import { addCrestLine, snapToCrest } from '../editor/ranges';
 import { fillAt } from '../editor/regions';
 import { routeThrough } from '../model/borderRoute';
+import { snapBorderEnd, type BorderEnd, type SnapLine } from '../model/borderSnap';
 import { history } from '../model/history';
 import { pathLayerOf } from '../model/layers';
 import { mapSpan } from '../model/names';
@@ -18,11 +19,12 @@ import { useDoc } from '../store/docStore';
 import { useEditor } from '../store/editorStore';
 import type { ToolId } from '../store/tools';
 import { crestCurve } from '../terrain/ranges';
+import { fillLand } from '../terrain/realmLand';
 import { cellsAlong, erodeRiver } from '../terrain/riverErosion';
 import { riverSnapAt, snapRiver, type SnappedRiver } from '../terrain/riverSnap';
 import { routeRiverThrough } from '../model/riverRoute';
 import { nearX } from './hitTest';
-import { CREST_SNAP_PX, GUIDE_PX, GUIDE_REACH_PX, riverSnapRadius, ROAD_SNAP_PX, snaps } from './reach';
+import { BORDER_SNAP_PX, CREST_SNAP_PX, GUIDE_PX, GUIDE_REACH_PX, riverSnapRadius, ROAD_SNAP_PX, snaps } from './reach';
 import { guideRoadPoint, type GuideRoad, type Guided } from '../model/roadGuides';
 import { curveNear, keepTraced, pathLine, sampleSpline, TRACE_STEP } from '../model/curves';
 import { scaleAt } from '../editor/buildings';
@@ -36,7 +38,7 @@ interface FreehandDrag {
   points: Vec2[];
   startScreen: Vec2;
   moved: boolean;
-  /** A road's point is put where the pointer is, not on a road near it: the switch off, or Alt held at the press (see snaps). */
+  /** A road's point, or a border's end, is put where the pointer is, not on what is near it: the switch off, or Alt held at the press (see snaps). */
   free: boolean;
 }
 
@@ -65,7 +67,7 @@ export function drawTool(s: Session, source: SourceTool) {
       source.down(e, x, y);
       return;
     }
-    const d: FreehandDrag = { points: [[x, y]], startScreen: [e.clientX, e.clientY], moved: false, free: !snaps(st.snap.roads, e.altKey) };
+    const d: FreehandDrag = { points: [[x, y]], startScreen: [e.clientX, e.clientY], moved: false, free: !snaps(tool === 'border' ? st.snap.borders : st.snap.roads, e.altKey) };
     s.drag = {
       kind: 'freehand',
       move(e, x, y) {
@@ -90,6 +92,7 @@ export function drawTool(s: Session, source: SourceTool) {
           showDraft([from.at], to.at, to.guided);
         } else if (d.moved && !straight()) showDraft(d.points, null);
         if (s.tool === 'river') showRiverSnap(x, y);
+        if (s.tool === 'border') showBorderSnap(borderSnap(px, y, d.free));
       },
       end: () => finishFreehand(d),
     };
@@ -107,10 +110,12 @@ export function drawTool(s: Session, source: SourceTool) {
     }
     // (what was shown at the pointer of a road laid straight goes, laid so no more)
     leave();
-    // (a road's next point would stand on a road near the pointer: the draft runs on to there)
-    const snap = s.tool === 'road' ? roadSnap(x, y) : null;
+    // (a road's next point would stand on a road near the pointer, a border's on a border or past
+    // the shore near it: the draft runs on to there)
+    const snap = s.tool === 'road' ? roadSnap(x, y) : s.tool === 'border' ? borderSnap(x, y) : null;
     if (draft) showDraft(draft.points, [nearX(editor.model!.geo, draft.points[0][0], snap ? snap.at[0] : x), snap ? snap.at[1] : y]);
     if (s.tool === 'road') showSnap(snap ? snap.at : null);
+    if (s.tool === 'border') showBorderSnap(snap as BorderEnd | null);
     if (crestLines()) showCrestSnap(x, y);
     if (s.tool === 'river' && useEditor.getState().riverMode !== 'source') showRiverSnap(x, y);
   }
@@ -137,6 +142,38 @@ export function drawTool(s: Session, source: SourceTool) {
     const prev = s.overlay().state.snap;
     if (prev === next || (prev && next && prev[0] === next[0] && prev[1] === next[1])) return;
     s.overlay().set({ snap: next });
+    editor.requestRender();
+  }
+
+  /** The borders a border's end may be put on, as drawn: worked out again only when the borders change. */
+  let snapLines: { paths: unknown; lines: SnapLine[] } | null = null;
+
+  /**
+   * Border tool: where a point put here would stand, on another border or past the shore near
+   * it, a dozen pixels of the screen off at the most (see model/borderSnap.ts); none: nothing is
+   * near, or the point is put freely (the switch off, or Alt held). The borders are met only
+   * while they are shown; the shore always.
+   */
+  function borderSnap(x: number, y: number, free = !snaps(useEditor.getState().snap.borders, s.alt)): BorderEnd | null {
+    if (free || !editor.model) return null;
+    const doc = useDoc.getState().doc;
+    if (snapLines?.paths !== doc.paths)
+      snapLines = {
+        paths: doc.paths,
+        lines: Object.values(doc.paths)
+          .filter((p) => p.kind === 'border' && !p.hidden && p.points.length >= 2)
+          .map((p) => ({ id: p.id, pts: pathLine(p, 1, 2) })),
+      };
+    const lines = doc.systemLayers[pathLayerOf('border')].visible ? snapLines.lines : [];
+    return snapBorderEnd([x, y], BORDER_SNAP_PX / editor.zoom, lines, fillLand(editor.model));
+  }
+
+  /** The mark of where a border's end would be put, and what it closes on there (none: nowhere). */
+  function showBorderSnap(end: BorderEnd | null) {
+    const prev = s.overlay().state;
+    const at = end ? end.at : null;
+    if (prev.snapMark?.kind === end?.kind && (prev.snap === at || (prev.snap && at && prev.snap[0] === at[0] && prev.snap[1] === at[1]))) return;
+    s.overlay().set({ snap: at, snapMark: end ? { kind: end.kind, label: end.kind === 'border' ? t('On the border') : t('Past the shore') } : null });
     editor.requestRender();
   }
 
@@ -262,6 +299,12 @@ export function drawTool(s: Session, source: SourceTool) {
       const pts = traced(tool) ? keepTraced(d.points, tool === 'territory') : simplifyPath(d.points, (loose ? 14 : 2.2) / editor.zoom);
       // (a road drawn in one stroke: each of its ends stands on the road it was begun or ended near)
       const on: (string | null)[] = pts.map(() => null);
+      // (a border drawn in one stroke: each of its ends on the border or past the shore it was begun or ended near)
+      if (tool === 'border' && !d.free)
+        for (const i of [0, pts.length - 1]) {
+          const end = borderSnap(pts[i][0], pts[i][1], false);
+          if (end) pts[i] = end.at;
+        }
       if (tool === 'road' && !d.free)
         for (const i of [0, pts.length - 1]) {
           const snap = roadSnap(pts[i][0], pts[i][1], false);
@@ -280,7 +323,9 @@ export function drawTool(s: Session, source: SourceTool) {
     // (a road's point stands on a road near it, and laid straight where the guides lead it)
     const put = tool === 'road' ? roadPoint(draft.points.length ? nearX(editor.model!.geo, draft.points[0][0], d.points[0][0]) : d.points[0][0], d.points[0][1], d.free, draft.points.at(-1) ?? null, draft.points.at(-2) ?? null) : null;
     const snap = put?.on ? put : null;
-    const p = put ? put.at : d.points[0];
+    // (a border's point on a border or past the shore near it, as marked by the pointer)
+    const end = tool === 'border' ? borderSnap(d.points[0][0], d.points[0][1], d.free) : null;
+    const p = put ? put.at : end ? end.at : d.points[0];
     const pts = draft.points;
     if (tool === 'territory' && pts.length >= 3) {
       const [fx, fy] = pts[0];
@@ -368,6 +413,7 @@ export function drawTool(s: Session, source: SourceTool) {
         locked: false,
         ...(def.follow === 'free' ? { corners: true } : {}),
       };
+      s.overlay().set({ snap: null });
       addFeature('path', border, t('Draw border'));
       st.select([{ kind: 'path', id: border.id }]);
     } else if ((tool === 'river' || tool === 'road') && pts.length >= 2) {
@@ -477,6 +523,11 @@ export function drawTool(s: Session, source: SourceTool) {
 
   /** The pointer gone from the map, or another tool taken up: what is shown at the pointer of a road laid straight goes, but a draft being drawn stays. */
   function leave() {
+    // (the mark of where a border's end would be put goes with the pointer)
+    if (!draft && s.overlay().state.snapMark) {
+      s.overlay().set({ snap: null });
+      editor.requestRender();
+    }
     if (draft || !s.overlay().state.draft) return;
     s.overlay().set({ draft: null, snap: null });
     editor.requestRender();

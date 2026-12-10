@@ -46,6 +46,11 @@ export interface OverlayState {
   crests: { lines: Vec2[][]; active: boolean }[] | null;
   /** Where a line being drawn will join another one. */
   snap: Vec2 | null;
+  /**
+   * What a border's end drawn at `snap` closes on, marked there and named by it: another border
+   * (a diamond) or the shore (a ring the colour of water). None: the plain mark of a join.
+   */
+  snapMark: { kind: 'border' | 'shore'; label: string } | null;
   /** Water sources (the one being edited is active). */
   sources: { at: Vec2; active: boolean }[] | null;
   /** Where the water of a source being placed or moved would go: its courses, and its lakes' cells (corners). */
@@ -66,6 +71,8 @@ export const AREA_DOT_PX = 8;
 const AREA_BAD = 0xff6b5b;
 
 const ACCENT = 0xf2b14a;
+/** The mark of a border's end put at the shore: the colour of water (as a source's drop). */
+const WATER_MARK = 0x2f6f9f;
 
 /** Of many points, those at least `gap` apart one from the last kept, both ends kept: where handles are drawn on a line kept as traced. */
 function spaced(points: Vec2[], gap: number): Vec2[] {
@@ -95,7 +102,7 @@ export class OverlayLayer implements WorldLayer {
     fill: '#ffffff',
     stroke: { color: '#1b1612', width: 3.5, join: 'round' },
   });
-  state: OverlayState = { brush: null, draft: null, measure: null, marquee: null, hover: null, stampPreview: null, region: null, crests: null, snap: null, sources: null, waterPreview: null, areas: { show: false, active: null, hover: null, handles: false }, areaDraft: null, dim: null };
+  state: OverlayState = { brush: null, draft: null, measure: null, marquee: null, hover: null, stampPreview: null, region: null, crests: null, snap: null, snapMark: null, sources: null, waterPreview: null, areas: { show: false, active: null, hover: null, handles: false }, areaDraft: null, dim: null };
   private doc: MapDocument | null = null;
   private selection: SelectionRef[] = [];
   private dirty = true;
@@ -115,6 +122,8 @@ export class OverlayLayer implements WorldLayer {
 
   set(patch: Partial<OverlayState>) {
     this.state = { ...this.state, ...patch };
+    // (a join marked anew is a plain one, unless said what a border's end closes on there)
+    if ('snap' in patch && !('snapMark' in patch)) this.state.snapMark = null;
     this.dirty = true;
   }
 
@@ -379,8 +388,19 @@ export class OverlayLayer implements WorldLayer {
       }
     }
     if (s.snap) {
-      g.circle(s.snap[0], s.snap[1], 7 * px).stroke({ width: 2 * px, color: ACCENT, alpha: 1 });
-      g.circle(s.snap[0], s.snap[1], 2.5 * px).fill({ color: ACCENT, alpha: 1 });
+      const [x, y] = s.snap;
+      if (s.snapMark?.kind === 'border') {
+        const r = 7 * px;
+        g.poly([x, y - r, x + r, y, x, y + r, x - r, y]).fill({ color: 0xffffff, alpha: 0.9 }).stroke({ width: 2 * px, color: ACCENT, alpha: 1 });
+        g.circle(x, y, 2.2 * px).fill({ color: ACCENT, alpha: 1 });
+      } else if (s.snapMark?.kind === 'shore') {
+        g.circle(x, y, 7 * px).fill({ color: 0xffffff, alpha: 0.85 }).stroke({ width: 2.5 * px, color: WATER_MARK, alpha: 1 });
+        g.circle(x, y, 2.5 * px).fill({ color: WATER_MARK, alpha: 1 });
+      } else {
+        g.circle(x, y, 7 * px).stroke({ width: 2 * px, color: ACCENT, alpha: 1 });
+        g.circle(x, y, 2.5 * px).fill({ color: ACCENT, alpha: 1 });
+      }
+      if (s.snapMark) this.text(ti++, s.snapMark.label, x, y + 18 * px);
     }
 
     // draft polyline / polygon

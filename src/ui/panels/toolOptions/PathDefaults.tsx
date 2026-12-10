@@ -71,6 +71,19 @@ export function PathDefaults({ tool }: { tool: 'river' | 'road' | 'border' }) {
           {st.pathDefaults.border.follow === 'ridge' && <Hint>{t('Click a few points along the mountains: between them the border finds the crest itself. Rough strokes will do.')}</Hint>}
           {st.pathDefaults.border.follow === 'river' && <Hint>{t('Click a point near the river where the border meets it and one where it leaves: between them it follows the water.')}</Hint>}
           <Hint>{t('End a border at the shore or on another border. Then, with the Territory tool, fill the land between borders: neighbours share the line, with no gaps and no overlaps.')}</Hint>
+          <Toggle
+            label={t('Snap ends to borders and the shore')}
+            checked={st.snap.borders}
+            onChange={(v) => {
+              setSnap('borders', v);
+              track('snap_switched', { what: 'borders', to: v ? 'on' : 'off' });
+            }}
+          />
+          <Hint>
+            {st.snap.borders
+              ? t('A point put near another border stands on its line (on its end, if that is near); one put near the shore, a lake’s too, goes just past it into the water. A diamond or a blue ring by the pointer shows which. Hold Alt to put a point freely.')
+              : t('A point stands exactly where you put it, even by a border or the shore. Hold Alt to put it on what is near it.')}
+          </Hint>
         </>
       ) : tool === 'road' ? (
         <>
