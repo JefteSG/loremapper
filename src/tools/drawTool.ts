@@ -6,7 +6,9 @@ import { editor } from '../editor/Editor';
 import { addCrestLine, snapToCrest } from '../editor/ranges';
 import { fillAt } from '../editor/regions';
 import { routeThrough } from '../model/borderRoute';
-import { snapBorderEnd, type BorderEnd, type SnapLine } from '../model/borderSnap';
+import type { BorderEnd } from '../model/borderSnap';
+import { endRef } from '../model/borderJunctions';
+import { snapBorderPoint, snapMarkOf } from '../editor/borderEnds';
 import { history } from '../model/history';
 import { pathLayerOf } from '../model/layers';
 import { mapSpan } from '../model/names';
@@ -19,7 +21,6 @@ import { useDoc } from '../store/docStore';
 import { useEditor } from '../store/editorStore';
 import type { ToolId } from '../store/tools';
 import { crestCurve } from '../terrain/ranges';
-import { fillLand } from '../terrain/realmLand';
 import { cellsAlong, erodeRiver } from '../terrain/riverErosion';
 import { riverSnapAt, snapRiver, type SnappedRiver } from '../terrain/riverSnap';
 import { routeRiverThrough } from '../model/riverRoute';
@@ -53,8 +54,11 @@ const DRAWN_CUT_M = 12;
 
 /** The tools that draw lines, by clicks or freehand: rivers, roads, borders, realms, the crests of ranges. */
 export function drawTool(s: Session, source: SourceTool) {
-  /** Draft for click-to-add drawing (paths, territories). `on`: for each point of a road, the road it was put on (none: put freely). */
-  let draft: { tool: ToolId; points: Vec2[]; on: (string | null)[] } | null = null;
+  /**
+   * Draft for click-to-add drawing (paths, territories). `on`: for each point of a road, the road it
+   * was put on (none: put freely); `ends`: for each point of a border, what it was put on.
+   */
+  let draft: { tool: ToolId; points: Vec2[]; on: (string | null)[]; ends: (BorderEnd | null)[] } | null = null;
 
   function down(e: PointerEvent, x: number, y: number) {
     const tool = s.tool;
@@ -127,6 +131,7 @@ export function drawTool(s: Session, source: SourceTool) {
     if (draft.points.length > 2) {
       draft.points.pop();
       draft.on.pop();
+      draft.ends.pop();
     }
     finishDraft();
     return true;
@@ -145,27 +150,13 @@ export function drawTool(s: Session, source: SourceTool) {
     editor.requestRender();
   }
 
-  /** The borders a border's end may be put on, as drawn: worked out again only when the borders change. */
-  let snapLines: { paths: unknown; lines: SnapLine[] } | null = null;
-
   /**
-   * Border tool: where a point put here would stand, on another border or past the shore near
-   * it, a dozen pixels of the screen off at the most (see model/borderSnap.ts); none: nothing is
-   * near, or the point is put freely (the switch off, or Alt held). The borders are met only
-   * while they are shown; the shore always.
+   * Border tool: where a point put here would stand, on another border or past the shore near it
+   * (see editor/borderEnds.ts); none: nothing is near, or the point is put freely (the switch off,
+   * or Alt held).
    */
   function borderSnap(x: number, y: number, free = !snaps(useEditor.getState().snap.borders, s.alt)): BorderEnd | null {
-    if (free || !editor.model) return null;
-    const doc = useDoc.getState().doc;
-    if (snapLines?.paths !== doc.paths)
-      snapLines = {
-        paths: doc.paths,
-        lines: Object.values(doc.paths)
-          .filter((p) => p.kind === 'border' && !p.hidden && p.points.length >= 2)
-          .map((p) => ({ id: p.id, pts: pathLine(p, 1, 2) })),
-      };
-    const lines = doc.systemLayers[pathLayerOf('border')].visible ? snapLines.lines : [];
-    return snapBorderEnd([x, y], BORDER_SNAP_PX / editor.zoom, lines, fillLand(editor.model));
+    return free ? null : snapBorderPoint(x, y, BORDER_SNAP_PX / editor.zoom);
   }
 
   /** The mark of where a border's end would be put, and what it closes on there (none: nowhere). */
@@ -173,7 +164,7 @@ export function drawTool(s: Session, source: SourceTool) {
     const prev = s.overlay().state;
     const at = end ? end.at : null;
     if (prev.snapMark?.kind === end?.kind && (prev.snap === at || (prev.snap && at && prev.snap[0] === at[0] && prev.snap[1] === at[1]))) return;
-    s.overlay().set({ snap: at, snapMark: end ? { kind: end.kind, label: end.kind === 'border' ? t('On the border') : t('Past the shore') } : null });
+    s.overlay().set({ snap: at, snapMark: end ? snapMarkOf(end) : null });
     editor.requestRender();
   }
 
@@ -300,10 +291,12 @@ export function drawTool(s: Session, source: SourceTool) {
       // (a road drawn in one stroke: each of its ends stands on the road it was begun or ended near)
       const on: (string | null)[] = pts.map(() => null);
       // (a border drawn in one stroke: each of its ends on the border or past the shore it was begun or ended near)
+      const ends: (BorderEnd | null)[] = [null, null];
       if (tool === 'border' && !d.free)
-        for (const i of [0, pts.length - 1]) {
+        for (const [k, i] of [0, pts.length - 1].entries()) {
           const end = borderSnap(pts[i][0], pts[i][1], false);
           if (end) pts[i] = end.at;
+          ends[k] = end;
         }
       if (tool === 'road' && !d.free)
         for (const i of [0, pts.length - 1]) {
@@ -313,13 +306,13 @@ export function drawTool(s: Session, source: SourceTool) {
           on[i] = snap.id;
         }
       draft = null;
-      commitDrawing(tool, pts, on);
+      commitDrawing(tool, pts, on, ends);
       s.overlay().set({ draft: null });
       editor.requestRender();
       return;
     }
     // click mode: add a vertex to the draft
-    if (!draft || draft.tool !== tool) draft = { tool, points: [], on: [] };
+    if (!draft || draft.tool !== tool) draft = { tool, points: [], on: [], ends: [] };
     // (a road's point stands on a road near it, and laid straight where the guides lead it)
     const put = tool === 'road' ? roadPoint(draft.points.length ? nearX(editor.model!.geo, draft.points[0][0], d.points[0][0]) : d.points[0][0], d.points[0][1], d.free, draft.points.at(-1) ?? null, draft.points.at(-2) ?? null) : null;
     const snap = put?.on ? put : null;
@@ -336,6 +329,7 @@ export function drawTool(s: Session, source: SourceTool) {
     }
     pts.push(pts.length ? [nearX(editor.model!.geo, pts[0][0], p[0]), p[1]] : p);
     draft.on.push(snap ? snap.on : null);
+    draft.ends.push(end);
     showDraft(pts, null);
   }
 
@@ -345,7 +339,7 @@ export function drawTool(s: Session, source: SourceTool) {
     s.overlay().set({ draft: null });
     editor.requestRender();
     if (!dr) return;
-    commitDrawing(dr.tool, dr.points, dr.on);
+    commitDrawing(dr.tool, dr.points, dr.on, [dr.ends[0] ?? null, dr.ends[dr.ends.length - 1] ?? null]);
   }
 
   /** A drawn river and the valley it cuts, as one undo step. */
@@ -382,8 +376,8 @@ export function drawTool(s: Session, source: SourceTool) {
     editor.requestRender();
   }
 
-  /** `on`: for each point of a road, the road it was put on (none: put freely). */
-  function commitDrawing(tool: ToolId, raw: Vec2[], on: (string | null)[] = []) {
+  /** `on`: for each point of a road, the road it was put on (none: put freely); `ends`: what a border's first and last points were put on. */
+  function commitDrawing(tool: ToolId, raw: Vec2[], on: (string | null)[] = [], ends: (BorderEnd | null)[] = []) {
     const st = useEditor.getState();
     const geo = editor.model!.geo;
     if (!raw.length) return;
@@ -412,6 +406,8 @@ export function drawTool(s: Session, source: SourceTool) {
         hidden: false,
         locked: false,
         ...(def.follow === 'free' ? { corners: true } : {}),
+        // (what its ends were put on: kept, so they stay on it when it changes; see model/borderJunctions.ts)
+        ...(ends[0] || ends[1] ? { ends: [endRef(ends[0] ?? null), endRef(ends[1] ?? null)] as PathFeature['ends'] } : {}),
       };
       s.overlay().set({ snap: null });
       addFeature('path', border, t('Draw border'));
