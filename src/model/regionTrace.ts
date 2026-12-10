@@ -19,6 +19,11 @@ export interface TraceGrid {
    * cells, as the map draws the shore; without it, half-way between a land cell and a sea cell.
    */
   level?: (x: number, y: number) => number;
+  /**
+   * The map goes round east to west (a planet): a border drawn on across its edge, whose points
+   * lie past it, walls the land on the other side of the edge as well.
+   */
+  wrap?: boolean;
 }
 
 export interface TracedRegion {
@@ -112,6 +117,20 @@ export function traceRegions(grid: TraceGrid, borders: Vec2[][], seeds: Vec2[], 
   const cell = (v: number) => Math.floor(v / step);
   // the points outlines are drawn through along a border: the border's own, at even steps
   const lines = borders.filter((b) => b.length >= 2).map((b) => resample(b, 2 * step));
+  // (on a map that goes round, a border drawn on across its edge is laid on the other side of it too)
+  if (grid.wrap) {
+    const span = w * step;
+    for (const pts of lines.slice()) {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const p of pts) {
+        lo = Math.min(lo, p[0]);
+        hi = Math.max(hi, p[0]);
+      }
+      // (a copy a round of the map east or west, where some of it then lies on the map)
+      for (const k of [-1, 1]) if (lo + k * span < span && hi + k * span >= 0) lines.push(pts.map(([x, y]) => [x + k * span, y] as Vec2));
+    }
+  }
   for (const pts of lines)
     for (let i = 1; i < pts.length; i++)
       line(cell(pts[i - 1][0]), cell(pts[i - 1][1]), cell(pts[i][0]), cell(pts[i][1]), (x, y) => {

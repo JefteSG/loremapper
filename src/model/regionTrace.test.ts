@@ -144,4 +144,19 @@ describe('realms filled between borders', () => {
     expect(Math.max(...xs)).toBeCloseTo(20.3, 5);
     expect(r!.area).toBeCloseTo(20.3 * 30, 0);
   });
+
+  it('on a map that goes round, a border drawn on across its edge parts the land on both sides of it', () => {
+    // land from the north rim to the south one, all the way round; the border from shore to shore past the edge (x 55 … 65 of 60)
+    const w = 60;
+    const h = 40;
+    const land = new Uint8Array(w * h);
+    for (let y = 4; y < h - 4; y++) for (let x = 0; x < w; x++) land[y * w + x] = 1;
+    const slant: Vec2[] = [[55, 0], [65, 40]];
+    const sides = (wrap: boolean) => traceRegions({ w, h, step: 1, land, wrap }, [slant], [[0.5, 30], [5, 30], [55, 10], [59, 10]], 0.3).map((r) => r!.first);
+    // (its piece past the edge walls the land at x 0 … 5 as well: west of it a sliver by the edge,
+    // east of it the land as far as the border's own piece by x 55 … 60, and past that another sliver)
+    expect(sides(true)).toEqual([0, 1, 1, 3]);
+    // (read as a flat map, that piece is lost and the land west of it runs into the land east of it)
+    expect(sides(false)[1]).toBe(0);
+  });
 });
