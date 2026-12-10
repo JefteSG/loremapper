@@ -209,3 +209,20 @@ export function settleOn(before: Record<string, PathFeature>, after: Record<stri
   delete next[id];
   return next;
 }
+
+/**
+ * The borders' ends left loose: put on a border that is no more (it was deleted), so they close
+ * on nothing until they are put on a border or the shore again. A border taken back by undo
+ * closes them again.
+ */
+export function looseEnds(paths: Record<string, PathFeature>): (EndAt & { at: Vec2 })[] {
+  const out: (EndAt & { at: Vec2 })[] = [];
+  for (const p of Object.values(paths)) {
+    if (!isBorder(p) || !p.ends) continue;
+    for (const end of [0, 1] as const) {
+      const said = p.ends[end];
+      if (said?.kind === 'border' && !isBorder(paths[said.id])) out.push({ id: p.id, end, at: endPoint(p, end) });
+    }
+  }
+  return out;
+}

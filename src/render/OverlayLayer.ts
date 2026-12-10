@@ -9,6 +9,8 @@ import { FONT_FAMILY } from './fonts';
 import type { WorldLayer } from './MapRenderer';
 import { territoryLabelPos } from './TerritoryLayer';
 import { fixedOutline, outlineCurve, pathLine, sampleSpline } from '../model/curves';
+import { looseEnds } from '../model/borderJunctions';
+import { pathLayerOf } from '../model/layers';
 import { dashes, strokePolyline } from './vectorGeometry';
 
 export interface BrushCursor {
@@ -73,6 +75,8 @@ const AREA_BAD = 0xff6b5b;
 const ACCENT = 0xf2b14a;
 /** The mark of a border's end put at the shore: the colour of water (as a source's drop). */
 const WATER_MARK = 0x2f6f9f;
+/** The mark of a border's end left loose (the border it was put on deleted). */
+const LOOSE_MARK = 0xd0342c;
 
 /** Of many points, those at least `gap` apart one from the last kept, both ends kept: where handles are drawn on a line kept as traced. */
 function spaced(points: Vec2[], gap: number): Vec2[] {
@@ -387,6 +391,14 @@ export class OverlayLayer implements WorldLayer {
         g.circle(x - 1.6 * px, y - 1.6 * px, 1.6 * px).fill({ color: 0xffffff, alpha: 0.8 });
       }
     }
+    // borders' ends left loose by a border deleted: a red ring crossed, until they are put on something again
+    if (this.doc && this.doc.systemLayers[pathLayerOf('border')].visible)
+      for (const e of looseEnds(this.doc.paths)) {
+        const [x, y] = e.at;
+        const r = 6 * px;
+        g.circle(x, y, r).fill({ color: 0xffffff, alpha: 0.9 }).stroke({ width: 2.5 * px, color: LOOSE_MARK, alpha: 1 });
+        g.moveTo(x - r * 0.55, y - r * 0.55).lineTo(x + r * 0.55, y + r * 0.55).moveTo(x + r * 0.55, y - r * 0.55).lineTo(x - r * 0.55, y + r * 0.55).stroke({ width: 2 * px, color: LOOSE_MARK, alpha: 1 });
+      }
     if (s.snap) {
       const [x, y] = s.snap;
       if (s.snapMark?.kind === 'border') {

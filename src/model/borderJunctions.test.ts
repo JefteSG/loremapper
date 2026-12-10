@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { useDoc } from '../store/docStore';
 import { history } from './history';
-import { junctionAt, junctionBorders, moveJunction, nearestOn, settleOn } from './borderJunctions';
+import { junctionAt, junctionBorders, looseEnds, moveJunction, nearestOn, settleOn } from './borderJunctions';
 import { traceRegions, type TraceGrid } from './regionTrace';
 import { emptyDocument, type BorderEndRef, type PathFeature, type Vec2 } from './types';
 
@@ -129,6 +129,17 @@ describe('borders that meet stay met', () => {
     const j = junctionAt(paths, 'r', 0, lineOf, null);
     const moved = moveJunction(paths, j, [3, 6], { kind: 'shore', at: [3, 6] }, lineOf, null);
     expect(moved.r.ends).toEqual([{ kind: 'shore' }, { kind: 'shore' }]);
+  });
+
+  it('the ends put on a border deleted are loose, and closed again when it is taken back', () => {
+    const paths = fork();
+    expect(looseEnds(paths)).toEqual([]);
+    const { n, ...without } = paths;
+    expect(looseEnds(without)).toEqual([
+      { id: 'w', end: 1, at: [30, 20] },
+      { id: 'e', end: 1, at: [30, 20] },
+    ]);
+    expect(looseEnds({ ...without, n })).toEqual([]);
   });
 
   it('on a map that goes round, an end beyond the edge goes with the point it stands on', () => {

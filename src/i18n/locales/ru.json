@@ -46,6 +46,7 @@
   "8-bit": "8 бит",
   "a block from the road": "квартал от дороги",
   "A block of houses as one": "Квартал домов как одно целое",
+  "A border is open: {n} ends put on the border deleted are loose, marked in red. Put them on a border or the shore, or undo.": "Граница открыта: концов, стоявших на удалённой границе, — {n}; они свободны и отмечены красным. Поставьте их на границу или берег либо отмените удаление.",
   "A border is open: {names} would run together. They are left as they were until it is closed.": "Граница не замкнута: {names} слились бы в одно. Они оставлены как были, пока граница не замкнётся.",
   "A branch of {name}: it started out like it, and can be changed on its own.": "Ветвь хребта «{name}»: начинается с теми же настройками, но меняется отдельно.",
   "A building does not stand in water.": "Здание не ставится в воду.",

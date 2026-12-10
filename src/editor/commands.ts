@@ -11,6 +11,7 @@ import type {
   Territory,
 } from '../model/types';
 import { joinRealm, leaveRealm, patchTerritory } from '../model/realms';
+import { looseEnds } from '../model/borderJunctions';
 import { useDoc } from '../store/docStore';
 import { useEditor } from '../store/editorStore';
 import type { ResolvedPeak } from '../terrain/peaks';
@@ -137,6 +138,16 @@ export function deleteRefs(refs: SelectionRef[]) {
   if (sources.length) removeSources(sources, label, remove);
   else commit(label, remove);
   for (const r of refs) if (r.kind === 'peak') removePeak(r.id);
+  // (the ends put on a border deleted are loose now: said, and marked in red on the map)
+  const gone = new Set(refs.filter((r) => r.kind === 'path' && d.paths[r.id]?.kind === 'border' && !doc().paths[r.id]).map((r) => r.id));
+  const after = doc().paths;
+  const loose = gone.size
+    ? looseEnds(after).filter((e) => {
+        const said = after[e.id].ends?.[e.end];
+        return said?.kind === 'border' && gone.has(said.id);
+      }).length
+    : 0;
+  if (loose) useEditor.getState().notify(t('A border is open: {n} ends put on the border deleted are loose, marked in red. Put them on a border or the shore, or undo.', { n: loose }));
   useEditor.getState().select([]);
 }
 
