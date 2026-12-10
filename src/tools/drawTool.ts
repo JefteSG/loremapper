@@ -24,7 +24,7 @@ import { routeRiverThrough } from '../model/riverRoute';
 import { nearX } from './hitTest';
 import { CREST_SNAP_PX, GUIDE_PX, GUIDE_REACH_PX, riverSnapRadius, ROAD_SNAP_PX, snaps } from './reach';
 import { guideRoadPoint, type GuideRoad, type Guided } from '../model/roadGuides';
-import { curveNear, pathLine, sampleSpline } from '../model/curves';
+import { curveNear, keepTraced, pathLine, sampleSpline, TRACE_STEP } from '../model/curves';
 import { scaleAt } from '../editor/buildings';
 import { formatLength } from '../core/units';
 import type { Session } from './session';
@@ -79,7 +79,8 @@ export function drawTool(s: Session, source: SourceTool) {
         for (const [cx, cy] of at) {
           const last = d.points[d.points.length - 1];
           const qx = nearX(geo, d.points[0][0], cx);
-          if (d.moved && Math.hypot(qx - last[0], cy - last[1]) * editor.zoom > 4) d.points.push([qx, cy]);
+          const gap = Math.hypot(qx - last[0], cy - last[1]);
+          if (d.moved && (traced(s.tool) ? gap > TRACE_STEP : gap * editor.zoom > 4)) d.points.push([qx, cy]);
         }
         const px = nearX(geo, d.points[0][0], x);
         // (a road laid straight, with none being laid: dragged, a straight piece from the press to the pointer)
@@ -258,13 +259,7 @@ export function drawTool(s: Session, source: SourceTool) {
       // territory or a border drawn freely the stroke as traced, but for points on a straight line
       // (a border led along a crest or a river is drawn roughly: the line between its points is found on the land)
       const loose = tool === 'border' && useEditor.getState().pathDefaults.border.follow !== 'free';
-      let pts = simplifyPath(d.points, (loose ? 14 : traced(tool) ? 0.5 : 2.2) / editor.zoom);
-      if (tool === 'territory' && pts.length > 3) {
-        // a lasso that ends where it began must not repeat its first point
-        const [fx, fy] = pts[0];
-        const near = (p: Vec2) => Math.hypot(p[0] - fx, p[1] - fy) * editor.zoom < 14;
-        while (pts.length > 3 && near(pts[pts.length - 1])) pts = pts.slice(0, -1);
-      }
+      const pts = traced(tool) ? keepTraced(d.points, tool === 'territory') : simplifyPath(d.points, (loose ? 14 : 2.2) / editor.zoom);
       // (a road drawn in one stroke: each of its ends stands on the road it was begun or ended near)
       const on: (string | null)[] = pts.map(() => null);
       if (tool === 'road' && !d.free)

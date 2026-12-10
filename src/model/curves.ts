@@ -68,6 +68,28 @@ export function curveNear(points: Vec2[], x: number, y: number, within: number):
   return x >= r.x0 - off && x <= r.x1 + off && y >= r.y0 - off && y <= r.y1 + off;
 }
 
+/*
+ * A territory or a border drawn freely is kept as traced, the same at any zoom: how close its
+ * points may stand, how far off a straight line one must be to be kept, and how near its start a
+ * lasso's end is taken for it, are told in the map's cells, not in pixels of the screen.
+ */
+/** A stroke's next point is taken this far from the last at the least, cells. */
+export const TRACE_STEP = 0.25;
+/** A point is dropped when it lies this near the straight line between those kept about it, cells. */
+export const TRACE_TOLERANCE = 0.1;
+/** A lasso's last points this near its first are dropped (it closes on its first point), cells. */
+export const TRACE_CLOSE = 2;
+
+/** A stroke kept as traced: its points but those on a straight line; a lasso's (`closed`) without the last ones that come back to its first. */
+export function keepTraced(stroke: Vec2[], closed: boolean): Vec2[] {
+  let pts = simplifyPath(stroke, TRACE_TOLERANCE);
+  if (closed && pts.length > 3) {
+    const [fx, fy] = pts[0];
+    while (pts.length > 3 && Math.hypot(pts[pts.length - 1][0] - fx, pts[pts.length - 1][1] - fy) < TRACE_CLOSE) pts = pts.slice(0, -1);
+  }
+  return pts;
+}
+
 /** Outlines of more corners than this are traced, not drawn: they are shown as they are, corner to corner. */
 export const DENSE_OUTLINE = 300;
 
