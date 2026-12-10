@@ -105,7 +105,18 @@ export interface PathFeature {
   link?: boolean;
   /** Roads: laid straight from point to point, a corner at each (default: a smooth curve through them; see pathLine in model/curves.ts). */
   corners?: boolean;
+  /**
+   * Borders: what each end, the first point and the last, closes on: another border (it was put
+   * on that border's line, see model/borderSnap.ts) or the water past the shore; null, or none
+   * (a border drawn before): it was put where it was drawn. Where the end stands is the point
+   * itself, in map cells; an end on another border is moved with that border's line (see
+   * model/borderJunctions.ts).
+   */
+  ends?: [BorderEndRef | null, BorderEndRef | null];
 }
+
+/** What a border's end closes on: another border (by its id), or the water past the shore. */
+export type BorderEndRef = { kind: 'border'; id: string } | { kind: 'shore' };
 
 /** How a source's water ended: in the sea, a lake, a lake of its own with no outflow, … */
 export type SourceEnd = 'sea' | 'lake' | 'closed-lake' | 'marsh' | 'river' | 'edge' | 'pit' | 'dry';
