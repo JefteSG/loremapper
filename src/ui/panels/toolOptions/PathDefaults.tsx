@@ -68,6 +68,7 @@ export function PathDefaults({ tool }: { tool: 'river' | 'road' | 'border' }) {
               { value: 'river', label: t('Along a river'), title: t('Between your points the border takes the nearest river and follows it') },
             ]}
           />
+          <Hint>{t('Each piece between two points is led its own way: 1 as drawn, 2 along a crest, 3 along a river, Tab the next; Backspace takes back the last point. The piece to the pointer shows its way: a solid line as drawn, brown dashes along a crest, blue dashes along a river, dots while the crest is being worked out. Enter keeps the border as it is shown.')}</Hint>
           {st.pathDefaults.border.follow === 'ridge' && <Hint>{t('Click a few points along the mountains: between them the border finds the crest itself. Rough strokes will do.')}</Hint>}
           {st.pathDefaults.border.follow === 'river' && <Hint>{t('Click a point near the river where the border meets it and one where it leaves: between them it follows the water.')}</Hint>}
           <Hint>{t('End a border at the shore or on another border. Then, with the Territory tool, fill the land between borders: neighbours share the line, with no gaps and no overlaps.')}</Hint>

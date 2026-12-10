@@ -336,6 +336,8 @@ function toolController() {
     clearPreview: source.clearPreview,
     syncSources: source.syncSources,
     syncCrests: draw.syncCrests,
+    /** The mode of the border's next piece changed (keys or the tool's options): the piece to the pointer shown in it. */
+    borderModeChanged: draw.modeChanged,
     /** Update the pointer's look (e.g. when placing the tracing picture starts or ends). */
     refreshCursor: look.updateCursorStyle,
     /** Re-label the measurement (e.g. after the display units changed). */
@@ -355,6 +357,7 @@ Object.assign(window as object, { __tools: tools });
 i18n.on('languageChanged', () => tools.refreshMeasure());
 useEditor.subscribe((s, prev) => {
   if (s.units !== prev.units) tools.refreshMeasure();
+  if (s.pathDefaults.border.follow !== prev.pathDefaults.border.follow) tools.borderModeChanged();
   if (s.tool !== prev.tool || s.rangeMode !== prev.rangeMode || s.activeRange !== prev.activeRange) tools.syncCrests();
   if (s.tool !== prev.tool || s.riverMode !== prev.riverMode || s.activeSource !== prev.activeSource || s.selection !== prev.selection) tools.syncSources();
   if (s.tool !== prev.tool || s.riverMode !== prev.riverMode) tools.clearPreview();
