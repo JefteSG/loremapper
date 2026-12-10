@@ -37,7 +37,7 @@ export interface OverlayState {
    * to point (a road laid straight), else a smooth curve; `guides`: the guides the next point
    * follows, drawn dashed; `label`: what to write by the pointer (the length of the last piece).
    */
-  draft: { points: Vec2[]; closed: boolean; color: number; cursor: Vec2 | null; corners?: boolean; guides?: { a: Vec2; b: Vec2 }[]; label?: string } | null;
+  draft: { points: Vec2[]; closed: boolean; color: number; cursor: Vec2 | null; corners?: boolean; guides?: { a: Vec2; b: Vec2 }[]; label?: string; legs?: DraftLeg[] } | null;
   measure: MeasureState | null;
   marquee: { x0: number; y0: number; x1: number; y1: number } | null;
   hover: SelectionRef | null;
@@ -73,6 +73,20 @@ export const AREA_DOT_PX = 8;
 const AREA_BAD = 0xff6b5b;
 
 const ACCENT = 0xf2b14a;
+/** The colour of a border's piece led along the crest, as it is drawn. */
+const CREST_LEG = 0x8a4b16;
+
+/**
+ * A piece of a border being drawn, between two of its points or from the last to the pointer,
+ * drawn as its mode says: as drawn, a plain line in the border's colour; along the crest, dashed
+ * brown; along a river, dashed blue. A way not final yet (the coarse preview while the final one is
+ * worked out) is drawn dotted and faint.
+ */
+export interface DraftLeg {
+  points: Vec2[];
+  mode: 'free' | 'ridge' | 'river';
+  final: boolean;
+}
 /** The mark of a border's end put at the shore: the colour of water (as a source's drop). */
 const WATER_MARK = 0x2f6f9f;
 /** The mark of a border's end left loose (the border it was put on deleted). */
@@ -142,6 +156,27 @@ export class OverlayLayer implements WorldLayer {
     this.dirty = false;
     this.zoom = zoom;
     this.draw();
+  }
+
+  /** The pieces of a border being drawn, each as its mode says (see DraftLeg). */
+  private drawLegs(g: Graphics, legs: DraftLeg[], color: number, px: number) {
+    for (const leg of legs) {
+      if (leg.points.length < 2) continue;
+      // (a light edge under it, so a dashed piece reads over any ground)
+      strokePolyline(g, leg.points);
+      g.stroke({ width: 4.4 * px, color: 0xffffff, alpha: leg.final ? 0.55 : 0.3, cap: 'round', join: 'round' });
+      const ink = leg.mode === 'ridge' ? CREST_LEG : leg.mode === 'river' ? WATER_MARK : color;
+      if (!leg.final) {
+        for (const piece of dashes(leg.points, 2 * px, 4 * px)) strokePolyline(g, piece);
+        g.stroke({ width: 2.2 * px, color: ink, alpha: 0.6, cap: 'round' });
+      } else if (leg.mode === 'free') {
+        strokePolyline(g, leg.points);
+        g.stroke({ width: 2.4 * px, color: ink, alpha: 0.95, cap: 'round', join: 'round' });
+      } else {
+        for (const piece of dashes(leg.points, 9 * px, 4 * px)) strokePolyline(g, piece);
+        g.stroke({ width: 2.8 * px, color: ink, alpha: 0.95, cap: 'round', join: 'round' });
+      }
+    }
   }
 
   private text(i: number, s: string, x: number, y: number) {
@@ -423,7 +458,8 @@ export class OverlayLayer implements WorldLayer {
     }
     if (s.draft && s.draft.points.length) {
       const pts = s.draft.cursor ? [...s.draft.points, s.draft.cursor] : s.draft.points;
-      if (pts.length >= 2) {
+      if (s.draft.legs) this.drawLegs(g, s.draft.legs, s.draft.color, px);
+      else if (pts.length >= 2) {
         const line = s.draft.corners ? pts : sampleSpline(pts, this.zoom, s.draft.closed && pts.length > 2);
         strokePolyline(g, line, s.draft.closed && pts.length > 2);
         g.stroke({ width: 2.2 * px, color: s.draft.color, alpha: 0.95, cap: 'round', join: 'round' });
