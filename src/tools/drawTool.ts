@@ -69,10 +69,19 @@ export function drawTool(s: Session, source: SourceTool) {
     s.drag = {
       kind: 'freehand',
       move(e, x, y) {
-        const last = d.points[d.points.length - 1];
-        const px = nearX(editor.model!.geo, d.points[0][0], x);
+        const geo = editor.model!.geo;
         if (Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) > 6) d.moved = true;
-        if (d.moved && Math.hypot(px - last[0], y - last[1]) * editor.zoom > 4) d.points.push([px, y]);
+        // (every place the pointer passed since the last event, not only where it is now: the
+        // browser hands the events of a quick stroke over once a frame, and the line between two
+        // of them would cut across what was drawn)
+        const passed = e.getCoalescedEvents?.() ?? [];
+        const at: Vec2[] = passed.length > 1 ? passed.map((c) => s.world(c)) : [[x, y]];
+        for (const [cx, cy] of at) {
+          const last = d.points[d.points.length - 1];
+          const qx = nearX(geo, d.points[0][0], cx);
+          if (d.moved && Math.hypot(qx - last[0], cy - last[1]) * editor.zoom > 4) d.points.push([qx, cy]);
+        }
+        const px = nearX(geo, d.points[0][0], x);
         // (a road laid straight, with none being laid: dragged, a straight piece from the press to the pointer)
         if (d.moved && straight() && !draft) {
           const from = roadPoint(d.points[0][0], d.points[0][1], d.free, null, null);
