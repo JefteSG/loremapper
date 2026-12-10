@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { routeRidge, type RidgeLand } from './ridgeRoute';
+import { layCorridor, readCorridor, ridgeWay, routeRidge, type RidgeLand } from './ridgeRoute';
 import type { Vec2 } from './types';
 
 /** A ridge whose crest runs along `crest(x)`, `top` m over a plain of 100 m, `half` cells wide at half its height. */
@@ -72,5 +72,15 @@ describe('a border along the crest, in a corridor', () => {
       [50, 100],
       [52, 101],
     ]);
+  });
+
+  it('read a few rows at a time, the corridor gives the same way', () => {
+    const crest = (x: number) => 150 + 45 * Math.sin(x / 40);
+    const land = ridgeLand(crest);
+    const a: Vec2 = [20, crest(20)];
+    const b: Vec2 = [280, crest(280)];
+    const c = layCorridor(land, a, b);
+    for (let j = 0; j < c.gh; j += 7) readCorridor(land, c, j, j + 7);
+    expect(ridgeWay(c, b, land.seaLevel)).toEqual(routeRidge(land, a, b));
   });
 });

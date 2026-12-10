@@ -40,8 +40,13 @@ const SEA_COST = 4;
 /** The grid's steps left out of the way found: points nearer the straight line through those kept than this share of a grid cell. */
 const KEEP = 0.3;
 
-/** The corridor laid on the land: its grid, which cells of it lie inside, their heights. */
-interface Corridor {
+/**
+ * The corridor laid on the land: its grid, which cells of it lie inside, their heights. Laid
+ * (layCorridor), then read row by row (readCorridor: a long one may be read a few rows at a
+ * time, the screen drawn between), then the way looked for in it (ridgeWay: of the land it needs
+ * only the sea's level, so it may be looked for off the main thread).
+ */
+export interface Corridor {
   x0: number;
   y0: number;
   step: number;
@@ -49,9 +54,17 @@ interface Corridor {
   gh: number;
   inside: Uint8Array;
   hgt: Float32Array;
+  /** The straight piece between the points, and how far either side of it the corridor reaches. */
+  a: Vec2;
+  dist: number;
+  ux: number;
+  uy: number;
+  half: number;
 }
 
-function corridor(land: RidgeLand, a: Vec2, b: Vec2, o: Required<RidgeOptions>): Corridor {
+/** The corridor between `a` and `b`, its heights not read yet. */
+export function layCorridor(land: RidgeLand, a: Vec2, b: Vec2, options: RidgeOptions = {}): Corridor {
+  const o = { ...DEFAULTS, ...options };
   const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
   const half = Math.max(o.minHalfWidth, o.widthShare * dist);
   let x0 = Math.floor(Math.min(a[0], b[0]) - half);
@@ -66,12 +79,16 @@ function corridor(land: RidgeLand, a: Vec2, b: Vec2, o: Required<RidgeOptions>):
   const gw = Math.floor((x1 - x0) / step) + 1;
   const gh = Math.floor((y1 - y0) / step) + 1;
   const n = gw * gh;
-  const inside = new Uint8Array(n);
-  const hgt = new Float32Array(n);
   const ux = dist ? (b[0] - a[0]) / dist : 1;
   const uy = dist ? (b[1] - a[1]) / dist : 0;
+  return { x0, y0, step, gw, gh, inside: new Uint8Array(n), hgt: new Float32Array(n), a, dist, ux, uy, half };
+}
+
+/** The corridor's rows `j0` … `j1 − 1` read off the land: which cells lie inside, and their heights. */
+export function readCorridor(land: RidgeLand, c: Corridor, j0 = 0, j1 = c.gh) {
+  const { x0, y0, step, gw, inside, hgt, a, dist, ux, uy, half } = c;
   const wrapX = (x: number) => (land.wrap ? ((x % land.w) + land.w) % land.w : x);
-  for (let j = 0; j < gh; j++)
+  for (let j = j0; j < Math.min(j1, c.gh); j++)
     for (let i = 0; i < gw; i++) {
       const x = x0 + i * step + 0.5;
       const y = y0 + j * step + 0.5;
@@ -83,7 +100,6 @@ function corridor(land: RidgeLand, a: Vec2, b: Vec2, o: Required<RidgeOptions>):
       inside[k] = 1;
       hgt[k] = land.heightAt(wrapX(x), y);
     }
-  return { x0, y0, step, gw, gh, inside, hgt };
 }
 
 /**
@@ -129,9 +145,18 @@ function gathered(c: Corridor): Float32Array {
  * where the way bends. With no way inside the corridor, the straight piece.
  */
 export function routeRidge(land: RidgeLand, a: Vec2, b: Vec2, options: RidgeOptions = {}): Vec2[] {
-  const o = { ...DEFAULTS, ...options };
-  if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 4) return [a, b];
-  const c = corridor(land, a, b, o);
+  if (tooShort(a, b)) return [a, b];
+  const c = layCorridor(land, a, b, options);
+  readCorridor(land, c);
+  return ridgeWay(c, b, land.seaLevel);
+}
+
+/** Two points too near for a way to be looked for between them: the straight piece. */
+export const tooShort = (a: Vec2, b: Vec2) => Math.hypot(b[0] - a[0], b[1] - a[1]) < 4;
+
+/** The way along the crest in a corridor read (see routeRidge), from its first point to `b`; under `seaLevel` is the sea. */
+export function ridgeWay(c: Corridor, b: Vec2, seaLevel: number): Vec2[] {
+  const a = c.a;
   const { x0, y0, step, gw, gh, inside, hgt } = c;
   const n = gw * gh;
   let top = -Infinity;
@@ -140,7 +165,7 @@ export function routeRidge(land: RidgeLand, a: Vec2, b: Vec2, options: RidgeOpti
     if (!inside[k]) continue;
     const v = hgt[k];
     if (v > top) top = v;
-    if (v >= land.seaLevel && v < low) low = v;
+    if (v >= seaLevel && v < low) low = v;
   }
   if (low > top) low = top;
   const span = Math.max(1, top - low);
@@ -153,7 +178,7 @@ export function routeRidge(land: RidgeLand, a: Vec2, b: Vec2, options: RidgeOpti
     if (!inside[k]) continue;
     const hn = Math.min(1, Math.max(0, (hgt[k] - low) / span));
     let v = CREST_COST + (1 - hn) ** 2 + (WATER_WEIGHT * Math.log(acc[k])) / wet;
-    if (hgt[k] < land.seaLevel) v += SEA_COST;
+    if (hgt[k] < seaLevel) v += SEA_COST;
     cost[k] = v;
   }
   const node = (p: Vec2) => Math.min(gh - 1, Math.max(0, Math.round((p[1] - y0 - 0.5) / step))) * gw + Math.min(gw - 1, Math.max(0, Math.round((p[0] - x0 - 0.5) / step)));
