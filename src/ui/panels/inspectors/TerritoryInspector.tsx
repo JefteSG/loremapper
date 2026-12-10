@@ -27,7 +27,7 @@ function TerritoryLand({ t: terr }: { t: Territory }) {
     void ensureGeography();
   });
   const g = geography ? freshGeography() : null;
-  const land = useMemo(() => (g ? landInside(g, outlineCurve(terr, 1, 2), (y) => geo().cellAreaKm2(y)) : null), [g, terr.points]);
+  const land = useMemo(() => (g ? landInside(g, outlineCurve(terr, 1, 2), (y) => geo().cellAreaKm2(y)) : null), [g, terr.points, terr.corners]);
   if (!land || !g || !geography) return null;
   const parts = [...land.byRegion.entries()]
     .sort((a, b) => b[1] - a[1])
@@ -51,10 +51,11 @@ function TerritoryLand({ t: terr }: { t: Territory }) {
 
 /** Land inside an outline, kept while neither the outline nor the land changes. */
 const landKm2Cache = new WeakMap<Vec2[], { g: Geography; km2: number }>();
-function landKm2(g: Geography, points: Vec2[]): number {
+function landKm2(g: Geography, t: { points: Vec2[]; corners?: boolean }): number {
+  const points = t.points;
   const hit = landKm2Cache.get(points);
   if (hit && hit.g === g) return hit.km2;
-  const km2 = landInside(g, outlineCurve({ points }, 1, 2), (y) => geo().cellAreaKm2(y)).km2;
+  const km2 = landInside(g, outlineCurve(t, 1, 2), (y) => geo().cellAreaKm2(y)).km2;
   landKm2Cache.set(points, { g, km2 });
   return km2;
 }
@@ -96,7 +97,7 @@ function TerritoryRealm({ t: terr }: { t: Territory }) {
           {g && (
             <div className="kv">
               <span>{t('Land in all pieces')}</span>
-              <b>{formatArea(pieces.reduce((sum, p) => sum + landKm2(g, p.points), 0), units)}</b>
+              <b>{formatArea(pieces.reduce((sum, p) => sum + landKm2(g, p), 0), units)}</b>
             </div>
           )}
           <button className="btn" onClick={() => useEditor.getState().select(pieces.map((p) => ({ kind: 'territory' as const, id: p.id })))}>

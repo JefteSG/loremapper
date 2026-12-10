@@ -227,6 +227,11 @@ export interface Territory {
   /** Fill only: no wash or line along the outline (its borders are drawn apart, none along a shore). */
   fillOnly?: boolean;
   /**
+   * Drawn as it was traced: straight from point to point, its points the many of the stroke.
+   * Without it (an outline drawn before), a smooth curve through a few points.
+   */
+  corners?: boolean;
+  /**
    * Filled between borders: the outline is not drawn by hand but is the land around this point
    * as far as the borders and the shore, and is traced again when a border moves. Neighbours
    * filled so meet exactly along their border.

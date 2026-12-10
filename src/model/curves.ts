@@ -73,11 +73,12 @@ export const DENSE_OUTLINE = 300;
 
 /**
  * A territory's outline to draw or measure: a smooth curve through the corners of one drawn by
- * hand; a traced one (filled between borders, or of very many corners) as it is, with the corners
- * that would not show at this zoom left out, so that a coast of thousands of corners stays light.
+ * hand before; one drawn straight from point to point (`corners`) or traced (filled between
+ * borders, or of very many corners) as it is, with the corners that would not show at this zoom
+ * left out, so that a coast of thousands of corners stays light.
  */
-export function outlineCurve(t: { points: Vec2[]; seed?: Vec2 }, zoom: number, pxStep = 6): Vec2[] {
-  if (!fixedOutline(t)) return sampleSpline(t.points, zoom, true, pxStep);
+export function outlineCurve(t: { points: Vec2[]; seed?: Vec2; corners?: boolean }, zoom: number, pxStep = 6): Vec2[] {
+  if (!fixedOutline(t) && !t.corners) return sampleSpline(t.points, zoom, true, pxStep);
   const pts = t.points;
   // (asked for on every move of the mouse over the map: kept by the zoom, to a third of a doubling)
   const bucket = Math.round(Math.log2(zoom) * 3);
@@ -105,7 +106,7 @@ export function outlineCurve(t: { points: Vec2[]; seed?: Vec2 }, zoom: number, p
   return res;
 }
 
-/** An outline with no corners to move by hand: one filled between borders, or one of very many corners. */
-export const fixedOutline = (t: { points: Vec2[]; seed?: Vec2 }) => !!t.seed || t.points.length > DENSE_OUTLINE;
+/** An outline with no corners to move by hand: one filled between borders, or one of very many corners (but for one drawn straight from point to point, of many corners as it was drawn). */
+export const fixedOutline = (t: { points: Vec2[]; seed?: Vec2; corners?: boolean }) => !!t.seed || (!t.corners && t.points.length > DENSE_OUTLINE);
 
 const thinned = new WeakMap<Vec2[], Map<number, Vec2[]>>();

@@ -67,6 +67,18 @@ const AREA_BAD = 0xff6b5b;
 
 const ACCENT = 0xf2b14a;
 
+/** Of many points, those at least `gap` apart one from the last kept, both ends kept: where handles are drawn on a line kept as traced. */
+function spaced(points: Vec2[], gap: number): Vec2[] {
+  if (points.length < 3) return points;
+  const out: Vec2[] = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const [lx, ly] = out[out.length - 1];
+    if (Math.hypot(points[i][0] - lx, points[i][1] - ly) >= gap) out.push(points[i]);
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
 /** Interaction overlay: cursor, selection handles, drafts, measurement. */
 export class OverlayLayer implements WorldLayer {
   readonly container = new Container();
@@ -286,7 +298,8 @@ export class OverlayLayer implements WorldLayer {
           if (!isHover) {
             strokePolyline(g, p.points);
             g.stroke({ width: 1 * px, color: 0xffffff, alpha: 0.6 });
-            p.points.forEach(([x, y], i) => this.handle(x, y, i === 0 || i === p.points.length - 1 ? 5 : 4, i === 0 ? 0x8fd0ff : 0xffffff));
+            const ends = new Set([p.points[0], p.points[p.points.length - 1]]);
+            for (const q of p.kind === 'border' && p.corners ? spaced(p.points, 6 * px) : p.points) this.handle(q[0], q[1], ends.has(q) ? 5 : 4, q === p.points[0] ? 0x8fd0ff : 0xffffff);
           }
         } else if (ref.kind === 'territory') {
           const t = doc.territories[ref.id];
@@ -295,7 +308,8 @@ export class OverlayLayer implements WorldLayer {
           g.poly(pts.flat()).stroke({ width: 3 * px, color, alpha: 0.8 * alpha });
           if (!isHover) {
             // (a traced outline is not moved corner by corner)
-            if (!fixedOutline(t)) for (const [x, y] of t.points) this.handle(x, y, 4);
+            // (of an outline kept as traced, a handle where they would not crowd one on another)
+            if (!fixedOutline(t)) for (const [x, y] of t.corners ? spaced(t.points, 6 * px) : t.points) this.handle(x, y, 4);
             const [lx, ly] = territoryLabelPos(t);
             this.handle(lx, ly, 5, ACCENT);
           }
@@ -382,7 +396,7 @@ export class OverlayLayer implements WorldLayer {
         strokePolyline(g, line, s.draft.closed && pts.length > 2);
         g.stroke({ width: 2.2 * px, color: s.draft.color, alpha: 0.95, cap: 'round', join: 'round' });
       }
-      for (const [x, y] of s.draft.points) this.handle(x, y, 3.5);
+      for (const [x, y] of spaced(s.draft.points, 6 * px)) this.handle(x, y, 3.5);
       if (s.draft.label && s.draft.cursor) this.text(ti++, s.draft.label, s.draft.cursor[0], s.draft.cursor[1] - 10 * px);
     }
 

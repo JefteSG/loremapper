@@ -157,6 +157,11 @@ export function drawTool(s: Session, source: SourceTool) {
     return roadSnapAt(Object.values(doc.paths), [x, y], ROAD_SNAP_PX / editor.zoom, editor.zoom, undefined, (ref, at) => ref + geo.deltaX(ref, at));
   }
 
+  /** Whether what this tool draws is kept as traced, straight from point to point: a territory, or a border not led along a crest or a river. */
+  function traced(tool: ToolId) {
+    return tool === 'territory' || (tool === 'border' && useEditor.getState().pathDefaults.border.follow === 'free');
+  }
+
   /** Whether a road is being laid straight: from click to click, a corner at each, led by guides (see EditorState.pathDefaults.road). */
   function straight() {
     return s.tool === 'road' && useEditor.getState().pathDefaults.road.straight;
@@ -228,7 +233,8 @@ export function drawTool(s: Session, source: SourceTool) {
           : t === 'ridge'
             ? 0x3b2a1e
             : hexToNumber(st.territoryDefaults.color);
-    const corners = t === 'road' && st.pathDefaults.road.straight;
+    // (a territory and a border drawn freely are kept as traced, straight from point to point)
+    const corners = (t === 'road' && st.pathDefaults.road.straight) || traced(t);
     s.overlay().set({ draft: { points, closed: t === 'territory', color, cursor, ...(corners ? { corners, guides: guided?.guides ?? [], label: points.length ? guideLabel(guided) : undefined } : {}) } });
     editor.requestRender();
   }
@@ -248,10 +254,11 @@ export function drawTool(s: Session, source: SourceTool) {
         return;
       }
     } else if (d.moved && d.points.length >= 2) {
-      // freehand stroke → simplified, editable spline
+      // freehand stroke → simplified, editable line: a spline through a few points, or for a
+      // territory or a border drawn freely the stroke as traced, but for points on a straight line
       // (a border led along a crest or a river is drawn roughly: the line between its points is found on the land)
       const loose = tool === 'border' && useEditor.getState().pathDefaults.border.follow !== 'free';
-      let pts = simplifyPath(d.points, (loose ? 14 : 2.2) / editor.zoom);
+      let pts = simplifyPath(d.points, (loose ? 14 : traced(tool) ? 0.5 : 2.2) / editor.zoom);
       if (tool === 'territory' && pts.length > 3) {
         // a lasso that ends where it began must not repeat its first point
         const [fx, fy] = pts[0];
@@ -364,6 +371,7 @@ export function drawTool(s: Session, source: SourceTool) {
         name: '',
         hidden: false,
         locked: false,
+        ...(def.follow === 'free' ? { corners: true } : {}),
       };
       addFeature('path', border, t('Draw border'));
       st.select([{ kind: 'path', id: border.id }]);
@@ -442,8 +450,8 @@ export function drawTool(s: Session, source: SourceTool) {
       description: '',
       hidden: false,
       locked: false,
-      // (its edge is the borders and the shore: no line of its own over them)
-      ...(seed ? { seed, fillOnly: true } : {}),
+      // (its edge is the borders and the shore: no line of its own over them; drawn, it is kept as traced)
+      ...(seed ? { seed, fillOnly: true } : { corners: true }),
     };
     // one more piece of the selected territory's realm (an island of it): its name and colours, and its name on the map only where it lies far from the rest
     const host = d.piece && st.selection.length === 1 && st.selection[0].kind === 'territory' ? useDoc.getState().doc.territories[st.selection[0].id] : null;
