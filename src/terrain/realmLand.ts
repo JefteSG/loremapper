@@ -58,13 +58,33 @@ export function landGrid(model: TerrainModel): TraceGrid {
 /** Whether the land grid is read for the map as it is now. */
 const ready = (model: TerrainModel) => !!landOf && landOf.model === model && landOf.rev === model.revision.height && landOf.lakes === model.revision.lake && landOf.sea === model.seaLevel;
 
+/** The cells asked of the ground while the grid is not read: 0 not asked yet, 1 land, 2 water. */
+let asked: { model: TerrainModel; rev: number; lakes: number; sea: number; cells: Uint8Array } | null = null;
+
 /**
  * The land as the fill sees it, to put a border's end by (see model/borderSnap.ts): the land
  * grid, if it is read already; if not, each cell asked of the ground, so the first move of the
- * pointer does not wait for the whole map to be read.
+ * pointer does not wait for the whole map to be read. A cell asked is kept: the next move of the
+ * pointer asks only the cells it has not.
  */
 export function fillLand(model: TerrainModel): SnapLand {
   if (ready(model)) return landOfGrid(landOf!.grid);
   const step = fillStep(model);
-  return { w: Math.ceil(model.W / step), h: Math.ceil(model.H / step), step, wrap: model.height.wrap, land: (gx, gy) => landCellAt(model, step, gx, gy) };
+  const w = Math.ceil(model.W / step);
+  const h = Math.ceil(model.H / step);
+  const rev = model.revision.height;
+  const lakes = model.revision.lake;
+  if (!asked || asked.model !== model || asked.rev !== rev || asked.lakes !== lakes || asked.sea !== model.seaLevel) asked = { model, rev, lakes, sea: model.seaLevel, cells: new Uint8Array(w * h) };
+  const cells = asked.cells;
+  return {
+    w,
+    h,
+    step,
+    wrap: model.height.wrap,
+    land: (gx, gy) => {
+      const i = gy * w + gx;
+      if (!cells[i]) cells[i] = landCellAt(model, step, gx, gy) ? 1 : 2;
+      return cells[i] === 1;
+    },
+  };
 }
