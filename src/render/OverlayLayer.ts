@@ -76,16 +76,18 @@ const AREA_BAD = 0xff6b5b;
 const ACCENT = 0xf2b14a;
 /** The colour of a border's piece led along the crest, as it is drawn. */
 const CREST_LEG = 0x8a4b16;
+/** The colour of a border's piece along the shore, as it is drawn (no border kept there). */
+const COAST_LEG = 0x1f8a80;
 
 /**
  * A piece of a border being drawn, between two of its points or from the last to the pointer,
  * drawn as its mode says: as drawn, a plain line in the border's colour; along the crest, dashed
- * brown; along a river, dashed blue. A way not final yet (the coarse preview while the final one is
+ * brown; along a river, dashed blue; along the shore (where no border is kept), short teal dashes. A way not final yet (the coarse preview while the final one is
  * worked out) is drawn dotted and faint.
  */
 export interface DraftLeg {
   points: Vec2[];
-  mode: 'free' | 'ridge' | 'river';
+  mode: 'free' | 'ridge' | 'river' | 'coast';
   final: boolean;
 }
 /** The mark of a border's end put at the shore: the colour of water (as a source's drop). */
@@ -166,10 +168,13 @@ export class OverlayLayer implements WorldLayer {
       // (a light edge under it, so a dashed piece reads over any ground)
       strokePolyline(g, leg.points);
       g.stroke({ width: 4.4 * px, color: 0xffffff, alpha: leg.final ? 0.55 : 0.3, cap: 'round', join: 'round' });
-      const ink = leg.mode === 'ridge' ? CREST_LEG : leg.mode === 'river' ? WATER_MARK : color;
+      const ink = leg.mode === 'ridge' ? CREST_LEG : leg.mode === 'river' ? WATER_MARK : leg.mode === 'coast' ? COAST_LEG : color;
       if (!leg.final) {
         for (const piece of dashes(leg.points, 2 * px, 4 * px)) strokePolyline(g, piece);
         g.stroke({ width: 2.2 * px, color: ink, alpha: 0.6, cap: 'round' });
+      } else if (leg.mode === 'coast') {
+        for (const piece of dashes(leg.points, 4 * px, 5 * px)) strokePolyline(g, piece);
+        g.stroke({ width: 2.4 * px, color: ink, alpha: 0.9, cap: 'round' });
       } else if (leg.mode === 'free') {
         strokePolyline(g, leg.points);
         g.stroke({ width: 2.4 * px, color: ink, alpha: 0.95, cap: 'round', join: 'round' });

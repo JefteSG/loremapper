@@ -4,7 +4,8 @@ import { CostHeap } from '../core/heap';
 import { routeRidge } from './ridgeRoute';
 
 /** What a border drawn from point to point keeps to between the points. */
-export type BorderFollow = 'free' | 'ridge' | 'river';
+/** How a border's piece is led: as drawn, along the crest, along a river, or along the shore (no border there: the realm ends at the sea). */
+export type BorderFollow = 'free' | 'ridge' | 'river' | 'coast';
 
 export interface RouteLand {
   w: number;
@@ -21,7 +22,7 @@ export interface RouteLand {
  * Down the rivers, the cheapest way over a grid laid on the land around the two points; it keeps
  * off the sea and does not stray far from the straight line. Both ends are kept as given.
  */
-export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: Exclude<BorderFollow, 'free'>, rivers: Vec2[][] = []): Vec2[] {
+export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: 'ridge' | 'river', rivers: Vec2[][] = []): Vec2[] {
   if (follow === 'ridge') return routeRidge(land, a, b);
   const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
   if (dist < 4) return [a, b];
@@ -109,7 +110,7 @@ export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: Exclude<B
 
 /** A border through `points`, each stretch between two of them routed. */
 export function routeThrough(land: RouteLand, points: Vec2[], follow: BorderFollow, rivers: Vec2[][] = []): Vec2[] {
-  if (follow === 'free' || points.length < 2) return points;
+  if (follow === 'free' || follow === 'coast' || points.length < 2) return points;
   const out: Vec2[] = [points[0]];
   for (let i = 1; i < points.length; i++) out.push(...routeBorder(land, points[i - 1], points[i], follow, rivers).slice(1));
   return out;

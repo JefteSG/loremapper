@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closedRing, keptLine, newDraft, pending, putPoint, settle, takeBack, type Leg, type LegMode } from './borderDraft';
+import { closedRing, keptBorders, keptLine, newDraft, pending, putPoint, settle, takeBack, type Leg, type LegMode } from './borderDraft';
 import type { Vec2 } from './types';
 
 /** A piece as the tool would give it: as drawn, final and straight; along the crest, a coarse way (a bend), not final. */
@@ -108,5 +108,56 @@ describe('a border drawn piece by piece', () => {
     expect(keptLine(d)).toBeNull();
     settle(d, null, [10, 10], [0, 0], [[10, 10], [4, 7], [0, 0]]);
     expect(keptLine(d)).toEqual([[0, 0], [10, 0], [10, 10], [4, 7], [0, 0]]);
+  });
+});
+
+describe('a border cut where it goes along the shore', () => {
+  const coastOf = (a: Vec2, b: Vec2, mode: LegMode): Leg => ({ ...legOf(a, b, mode), final: mode !== 'ridge' });
+
+  it('is kept as two borders, each ending past the shore where the piece along it began and ended', () => {
+    const d = newDraft<string>();
+    putPoint(d, [0, 0], 'b1', 'free', null, coastOf);
+    putPoint(d, [10, 0], 'shore', 'free', null, coastOf);
+    putPoint(d, [20, 5], 'shore', 'coast', null, coastOf);
+    putPoint(d, [30, 5], 'b2', 'free', null, coastOf);
+    expect(keptBorders(d)).toEqual([
+      { points: [[0, 0], [10, 0]], ends: ['b1', 'shore'] },
+      { points: [[20, 5], [30, 5]], ends: ['shore', 'b2'] },
+    ]);
+  });
+
+  it('drawn along the shore only, keeps no border; begun or ended along it, keeps the rest', () => {
+    const d = newDraft<string>();
+    putPoint(d, [0, 0], 'shore', 'free', null, coastOf);
+    putPoint(d, [10, 0], 'shore', 'coast', null, coastOf);
+    expect(keptBorders(d)).toEqual([]);
+    putPoint(d, [10, 10], 'b1', 'free', null, coastOf);
+    expect(keptBorders(d)).toEqual([{ points: [[10, 0], [10, 10]], ends: ['shore', 'b1'] }]);
+  });
+
+  it('with no piece along the shore, is one border as before', () => {
+    const d = newDraft<string>();
+    putPoint(d, [0, 0], 'shore', 'free', null, coastOf);
+    putPoint(d, [10, 0], null, 'free', null, coastOf);
+    putPoint(d, [10, 10], 'shore', 'free', null, coastOf);
+    expect(keptBorders(d)).toEqual([{ points: [[0, 0], [10, 0], [10, 10]], ends: ['shore', 'shore'] }]);
+  });
+
+  it('a ring cut by the shore is kept through its first point, where nothing cuts it', () => {
+    const d = newDraft<string>();
+    putPoint(d, [0, 0], null, 'free', null, coastOf);
+    putPoint(d, [10, 0], 'shore', 'free', null, coastOf);
+    putPoint(d, [10, 10], 'shore', 'coast', null, coastOf);
+    putPoint(d, [0, 0], null, 'free', null, coastOf);
+    expect(closedRing(d)).toBe(true);
+    expect(keptBorders(d)).toEqual([{ points: [[10, 10], [0, 0], [10, 0]], ends: ['shore', 'shore'] }]);
+  });
+
+  it('is not kept while a piece of it is worked out', () => {
+    const d = newDraft<string>();
+    putPoint(d, [0, 0], 'shore', 'free', null, coastOf);
+    putPoint(d, [10, 0], 'shore', 'ridge', null, coastOf);
+    putPoint(d, [20, 0], 'shore', 'coast', null, coastOf);
+    expect(keptBorders(d)).toBeNull();
   });
 });

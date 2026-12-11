@@ -1,13 +1,13 @@
 /**
  * A border being drawn piece by piece: its points, and between each two the piece led as its mode
- * said when the second was put (as drawn, along the crest, along a river). A piece is known at once
+ * said when the second was put (as drawn, along the crest, along a river, along the shore). A piece is known at once
  * as far as it can be (a crest's coarse way) and made final when its final way is worked out; the
  * border is kept only as it is shown, so only with every piece final. Nothing here draws or works
  * out a way: the tool gives each piece (see drawTool) and says when a final way is known.
  */
 import type { Vec2 } from './types';
 
-export type LegMode = 'free' | 'ridge' | 'river';
+export type LegMode = 'free' | 'ridge' | 'river' | 'coast';
 
 /** A piece of the border, from a point to `to`: its way as known now, and whether it is the final one. */
 export interface Leg {
@@ -85,4 +85,43 @@ export function settle<E>(d: BorderDraft<E>, live: Leg | null, a: Vec2, b: Vec2,
 export function closedRing<E>(d: BorderDraft<E>): boolean {
   if (d.points.length < 4) return false;
   return same(d.points[0], d.points[d.points.length - 1]);
+}
+
+/** A border to be kept out of the one drawn: its line, and what its first and last points were put on. */
+export interface KeptBorder<E> {
+  points: Vec2[];
+  ends: [E | null, E | null];
+}
+
+/**
+ * The borders to be kept out of the one drawn, as it is shown: none while a piece of it is being
+ * worked out. A piece along the shore is not kept, the realm ending at the sea there: the line is
+ * cut at it, each part a border of its own, ending past the shore where the piece began and
+ * beginning again where it ended. A ring closed through a point where no piece along the shore
+ * cuts it is kept through that point (its last part and its first, one border).
+ */
+export function keptBorders<E>(d: BorderDraft<E>): KeptBorder<E>[] | null {
+  if (d.points.length < 2 || pending(d)) return null;
+  const runs: KeptBorder<E>[] = [];
+  let line: Vec2[] = [d.points[0]];
+  let from = 0;
+  const close = (to: number) => {
+    if (line.length >= 2) runs.push({ points: line, ends: [d.ends[from] ?? null, d.ends[to] ?? null] });
+  };
+  d.legs.forEach((leg, i) => {
+    if (leg.mode !== 'coast') {
+      line.push(...leg.points.slice(1));
+      return;
+    }
+    close(i);
+    line = [d.points[i + 1]];
+    from = i + 1;
+  });
+  close(d.legs.length);
+  if (closedRing(d) && runs.length >= 2 && d.legs[0].mode !== 'coast' && d.legs[d.legs.length - 1].mode !== 'coast') {
+    const first = runs[0];
+    const last = runs[runs.length - 1];
+    return [{ points: [...last.points, ...first.points.slice(1)], ends: [last.ends[0], first.ends[1]] }, ...runs.slice(1, -1)];
+  }
+  return runs;
 }

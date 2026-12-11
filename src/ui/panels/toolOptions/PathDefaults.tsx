@@ -66,10 +66,11 @@ export function PathDefaults({ tool }: { tool: 'river' | 'road' | 'border' }) {
               { value: 'free', label: t('As drawn'), title: t('The border runs exactly where you draw it') },
               { value: 'ridge', label: t('Along a crest'), title: t('Between your points the border climbs to the crest of the mountains and follows it') },
               { value: 'river', label: t('Along a river'), title: t('Between your points the border takes the nearest river and follows it') },
+              { value: 'coast', label: t('Along the shore'), title: t('Between two points past the shore no border is kept: the realm ends at the sea there, and the border goes on from the second point') },
             ]}
           />
           <Hint>{t('Realms stop at the sea by themselves: a border only has to cross the land. End it at the shore or on another border. Then, with the Territory tool, fill the land between borders: neighbours share the line, with no gaps and no overlaps.')}</Hint>
-          <Hint>{t('Each piece between two points is led its own way: 1 as drawn, 2 along a crest, 3 along a river, Tab the next; Backspace takes back the last point. The piece to the pointer shows its way: a solid line as drawn, brown dashes along a crest, blue dashes along a river, dots while the crest is being worked out. Enter keeps the border as it is shown.')}</Hint>
+          <Hint>{t('Each piece between two points is led its own way: 1 as drawn, 2 along a crest, 3 along a river, 4 along the shore, Tab the next; Backspace takes back the last point. The piece to the pointer shows its way: a solid line as drawn, brown dashes along a crest, blue dashes along a river, short teal dashes along the shore, dots while the crest is being worked out. Where a piece goes along the shore, the border is cut in two. Enter keeps the border as it is shown.')}</Hint>
           {st.pathDefaults.border.follow === 'ridge' && <Hint>{t('Click a few points along the mountains: between them the border finds the crest itself. Rough strokes will do.')}</Hint>}
           {st.pathDefaults.border.follow === 'river' && <Hint>{t('Click a point near the river where the border meets it and one where it leaves: between them it follows the water.')}</Hint>}
           <Toggle
