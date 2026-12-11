@@ -4,7 +4,9 @@
  * walked from the edge nearest the first point both ways round, the land on one hand, till the
  * edge nearest the second point is reached. Round an island or a peninsula the two ways differ:
  * both are given, the shorter first. Nothing is kept of the way (no border is kept along the
- * shore): it is shown only, so the line runs on the edge itself, its little steps smoothed away.
+ * shore): it is shown only. Given the land as the map draws it (`shoreAt`), each edge of the walk
+ * is put where the shore crosses it between the two cells' middles, so the way lies on the coast
+ * that is seen, not on the grid's steps; without it, on the edges themselves, smoothed.
  */
 import { simplifyPath } from '../core/math';
 import type { SnapLand } from './borderSnap';
@@ -28,7 +30,12 @@ export interface CoastOptions {
   ratio?: number;
   /** The most steps a way may take in all. */
   maxSteps?: number;
+  /** The land as the map draws it, at any point (map cells): the way is put on its shore. */
+  shoreAt?: (x: number, y: number) => boolean;
 }
+
+/** How many times the stretch between two cells' middles is halved to find the shore on it. */
+const HALVINGS = 6;
 
 /**
  * The ways along the shore from `a` to `b` (map cells), the shorter first: none if no shore is near
@@ -51,7 +58,7 @@ export interface CoastFrom {
  * last cost little. Null if no shore is near `a`.
  */
 export function coastFrom(land: SnapLand, a: Vec2, options: CoastOptions = {}): CoastFrom | null {
-  const { reach = 6, minSteps = 600, ratio = 12, maxSteps = 400_000 } = options;
+  const { reach = 6, minSteps = 600, ratio = 12, maxSteps = 400_000, shoreAt } = options;
   const { w, h, step } = land;
   const isLand = (gx: number, gy: number) => {
     if (gy < 0 || gy >= h) return false;
@@ -66,6 +73,34 @@ export function coastFrom(land: SnapLand, a: Vec2, options: CoastOptions = {}): 
   const key = (mx2: number, my2: number) => (mx2 + 4 * w + 1) * 8 * (h + 1) + my2;
   const mid = (s: Step) => key(2 * s.x + DX[s.d], 2 * s.y + DY[s.d]);
   const walks = [walker(isLand, from, 1), walker(isLand, reverse(from), -1)];
+  const sides = [1, -1];
+  /** The point of the shore on edge s of walk k (map cells), found once and kept. */
+  const onShore = [new Map<number, Vec2>(), new Map<number, Vec2>()];
+  const pointOf = (k: number, i: number, s: Step): Vec2 => {
+    const mx = s.x + DX[s.d] / 2;
+    const my = s.y + DY[s.d] / 2;
+    if (!shoreAt) return [s.x * step, s.y * step];
+    let p = onShore[k].get(i);
+    if (p) return p;
+    // the cell on the land's hand and the one on the water's, by their middles
+    const rx = (-DY[s.d] * sides[k]) / 2;
+    const ry = (DX[s.d] * sides[k]) / 2;
+    let lx = (mx + rx) * step;
+    let ly = (my + ry) * step;
+    let wx = (mx - rx) * step;
+    let wy = (my - ry) * step;
+    if (shoreAt(lx, ly) && !shoreAt(wx, wy)) {
+      for (let n = 0; n < HALVINGS; n++) {
+        const cx = (lx + wx) / 2;
+        const cy = (ly + wy) / 2;
+        if (shoreAt(cx, cy)) [lx, ly] = [cx, cy];
+        else [wx, wy] = [cx, cy];
+      }
+      p = [(lx + wx) / 2, (ly + wy) / 2];
+    } else p = [mx * step, my * step];
+    onShore[k].set(i, p);
+    return p;
+  };
   const seen = [new Map<number, number>([[mid(from), 0]]), new Map<number, number>([[mid(from), 0]])];
   const ended = [false, false];
   /** Walk k on till it has `n` edges, or is round the shore. */
@@ -104,11 +139,24 @@ export function coastFrom(land: SnapLand, a: Vec2, options: CoastOptions = {}): 
       if (at[k2] < 0) at[k2] = extend(k2, Math.min(maxSteps, Math.max(limit, 4 * first)), goal);
       const ways = [0, 1].filter((k) => at[k] >= 0).sort((p, q) => at[p] - at[q]);
       return ways.map((k) => {
-        const pts: Vec2[] = walks[k].steps(at[k]).map((s) => [s.x * step, s.y * step]);
-        return [a, ...simplifyPath(pts, step * 0.75), [bx, b[1]]];
+        const pts: Vec2[] = walks[k].steps(at[k]).map((s, i) => pointOf(k, i, s));
+        // (on the shore seen: the points evened a little and the needless ones left out; on the grid, its steps smoothed away)
+        const line = shoreAt ? simplifyPath(evened(pts), step * 0.15) : simplifyPath(pts, step * 0.75);
+        return [a, ...line, [bx, b[1]]];
       });
     },
   };
+}
+
+/** Each point moved half the way towards the middle of its two neighbours (the ends kept): the shore's little teeth evened. */
+function evened(pts: Vec2[]): Vec2[] {
+  if (pts.length < 3) return pts;
+  return pts.map((p, i) => {
+    if (i === 0 || i === pts.length - 1) return p;
+    const q = pts[i - 1];
+    const r = pts[i + 1];
+    return [p[0] * 0.5 + (q[0] + r[0]) * 0.25, p[1] * 0.5 + (q[1] + r[1]) * 0.25];
+  });
 }
 
 /** The edge between land and water nearest (x, y) (in the grid's cells), as the first step of a walk with the land on its right. */

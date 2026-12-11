@@ -23,6 +23,21 @@ export function landCellAt(model: TerrainModel, step: number, gx: number, gy: nu
   return (model.drawnHeightAt((gx + 0.5) * step, (gy + 0.5) * step) >= model.seaLevel || model.dryAt(cx, cy)) && !isLake(model.lake.get(cx, cy));
 }
 
+/**
+ * The land as the fill tells it (see landCellAt), at any point of the map rather than at a grid
+ * cell's middle: where the coast seen runs, for a border's piece along the shore to lie on it.
+ */
+export function shoreAt(model: TerrainModel): (x: number, y: number) => boolean {
+  const geo = model.geo;
+  return (x, y) => {
+    const wx = model.height.wrap ? geo.wrapX(x) : x;
+    if (y < 0 || y >= model.H || wx < 0 || wx >= model.W) return false;
+    const cx = Math.floor(wx);
+    const cy = Math.floor(y);
+    return (model.drawnHeightAt(wx, y) >= model.seaLevel || model.dryAt(cx, cy)) && !isLake(model.lake.get(cx, cy));
+  };
+}
+
 let landOf: { model: TerrainModel; rev: number; lakes: number; sea: number; grid: TraceGrid } | null = null;
 
 /**

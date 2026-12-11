@@ -99,4 +99,20 @@ describe('the way along the shore', () => {
     const from = coastFrom(land, [5, 1.5])!;
     for (const b of [[15.5, 4], [9, 6.5], [2.5, 3], [15.5, 2.5], [6, 1.5]] as Vec2[]) expect(from.ways(b)).toEqual(coastWays(land, [5, 1.5], b));
   });
+
+  it("given the land as the map draws it, lies on the coast seen, not on the grid's steps", () => {
+    // (a round island of radius 30 about (50, 50), on a grid of cells 4 wide)
+    const R = 30;
+    const shoreAt = (x: number, y: number) => Math.hypot(x - 50, y - 50) < R;
+    const step = 4;
+    const land: SnapLand = { w: 25, h: 25, step, land: (gx, gy) => shoreAt((gx + 0.5) * step, (gy + 0.5) * step) };
+    const a: Vec2 = [50, 50 - R - 1];
+    const b: Vec2 = [50 + R + 1, 50];
+    const off = (pts: Vec2[]) => Math.max(...pts.slice(1, -1).map(([x, y]) => Math.abs(Math.hypot(x - 50, y - 50) - R)));
+    const seen = coastWays(land, a, b, { shoreAt })[0];
+    const grid = coastWays(land, a, b)[0];
+    expect(off(seen)).toBeLessThan(0.5);
+    expect(off(grid)).toBeGreaterThan(off(seen));
+  });
 });
+

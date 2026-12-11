@@ -8,7 +8,7 @@ import { fillAt } from '../editor/regions';
 import { routeBorder, routeThrough, type BorderFollow } from '../model/borderRoute';
 import type { DraftLeg } from '../render/OverlayLayer';
 import { coastFrom, type CoastFrom } from '../model/coastRoute';
-import { fillLand } from '../terrain/realmLand';
+import { fillLand, shoreAt } from '../terrain/realmLand';
 import { closedRing, keptBorders, otherWay, pending, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
 import { askFinalCrest, crestKey, finalCrest, previewCrest } from '../terrain/crestWays';
 import type { BorderEnd } from '../model/borderSnap';
@@ -477,7 +477,7 @@ export function drawTool(s: Session, source: SourceTool) {
   function shoreFrom(a: Vec2): CoastFrom | null {
     const model = editor.model!;
     const rev = `${model.revision.height},${model.revision.lake},${model.seaLevel}`;
-    if (!shore || shore.a[0] !== a[0] || shore.a[1] !== a[1] || shore.rev !== rev) shore = { a, rev, from: coastFrom(fillLand(model), a) };
+    if (!shore || shore.a[0] !== a[0] || shore.a[1] !== a[1] || shore.rev !== rev) shore = { a, rev, from: coastFrom(fillLand(model), a, { shoreAt: shoreAt(model) }) };
     return shore.from;
   }
 
