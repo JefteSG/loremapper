@@ -80,3 +80,9 @@ export function settle<E>(d: BorderDraft<E>, live: Leg | null, a: Vec2, b: Vec2,
   });
   return took;
 }
+
+/** Whether the border is closed on itself: its last point put on its first, three points between at least. */
+export function closedRing<E>(d: BorderDraft<E>): boolean {
+  if (d.points.length < 4) return false;
+  return same(d.points[0], d.points[d.points.length - 1]);
+}

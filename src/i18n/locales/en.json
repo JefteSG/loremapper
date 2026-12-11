@@ -366,6 +366,7 @@
   "Click points to measure great-circle distances. Double-click / Enter to finish, Esc to clear.": "Click points to measure great-circle distances. Double-click / Enter to finish, Esc to clear.",
   "Click the map to write a label. It takes the style of its group; change the group’s style in “Names on the map”, or any property on the label itself.": "Click the map to write a label. It takes the style of its group; change the group’s style in “Names on the map”, or any property on the label itself.",
   "Click to add a text label. Click a label to edit it.": "Click to add a text label. Click a label to edit it.",
+  "Click to close the ring": "Click to close the ring",
   "Click to go there": "Click to go there",
   "Click to place one object": "Click to place one object",
   "Click to place the selected asset, or switch to stamp mode and drag.": "Click to place the selected asset, or switch to stamp mode and drag.",

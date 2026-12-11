@@ -7,7 +7,7 @@ import { addCrestLine, snapToCrest } from '../editor/ranges';
 import { fillAt } from '../editor/regions';
 import { routeBorder, routeThrough, type BorderFollow } from '../model/borderRoute';
 import type { DraftLeg } from '../render/OverlayLayer';
-import { keptLine, pending, putPoint, settle, takeBack, type Leg } from '../model/borderDraft';
+import { closedRing, keptLine, pending, putPoint, settle, takeBack, type Leg } from '../model/borderDraft';
 import { askFinalCrest, crestKey, finalCrest, previewCrest } from '../terrain/crestWays';
 import type { BorderEnd } from '../model/borderSnap';
 import { endRef } from '../model/borderJunctions';
@@ -133,6 +133,13 @@ export function drawTool(s: Session, source: SourceTool) {
     leave();
     // (a road's next point would stand on a road near the pointer, a border's on a border or past
     // the shore near it: the draft runs on to there)
+    // (a border's first point near the pointer: a click there closes the ring, so marked)
+    const first = s.tool === 'border' ? ringClose(x, y) : null;
+    if (first) {
+      liveTo(first);
+      showCloseMark(first);
+      return;
+    }
     const snap = s.tool === 'road' ? roadSnap(x, y) : s.tool === 'border' ? borderSnap(x, y) : null;
     if (draft?.tool === 'border' && s.tool === 'border') liveTo([nearX(editor.model!.geo, draft.points[0][0], snap ? snap.at[0] : x), snap ? snap.at[1] : y]);
     else if (draft) showDraft(draft.points, [nearX(editor.model!.geo, draft.points[0][0], snap ? snap.at[0] : x), snap ? snap.at[1] : y]);
@@ -145,8 +152,8 @@ export function drawTool(s: Session, source: SourceTool) {
   /** A double click ends the draft, if there is one. */
   function dblclick(): boolean {
     if (!draft) return false;
-    // the second click of the double-click already added a point; drop it
-    if (draft.points.length > 2) popPoint(false);
+    // the second click of the double-click already added a point; drop it (not the point that closed a ring)
+    if (draft.points.length > 2 && !ringClosed()) popPoint(false);
     finishDraft();
     return true;
   }
@@ -179,6 +186,27 @@ export function drawTool(s: Session, source: SourceTool) {
     const at = end ? end.at : null;
     if (prev.snapMark?.kind === end?.kind && (prev.snap === at || (prev.snap && at && prev.snap[0] === at[0] && prev.snap[1] === at[1]))) return;
     s.overlay().set({ snap: at, snapMark: end ? snapMarkOf(end) : null });
+    editor.requestRender();
+  }
+
+  /**
+   * The first point of the border being drawn, if the pointer at (x, y) is near enough to it to
+   * close the ring there (three points put at least, so the ring has a side).
+   */
+  function ringClose(x: number, y: number): Vec2 | null {
+    if (draft?.tool !== 'border' || draft.points.length < 3) return null;
+    const f = draft.points[0];
+    return Math.hypot(nearX(editor.model!.geo, f[0], x) - f[0], y - f[1]) * editor.zoom <= BORDER_SNAP_PX ? f : null;
+  }
+
+  /** Whether the border being drawn is closed already, its last point on its first (kept once its pieces are worked out). */
+  const ringClosed = () => draft?.tool === 'border' && closedRing(draft);
+
+  /** The mark that a click closes the ring, on the border's first point. */
+  function showCloseMark(at: Vec2) {
+    const prev = s.overlay().state;
+    if (prev.snapMark?.kind === 'close' && prev.snap === at) return;
+    s.overlay().set({ snap: at, snapMark: { kind: 'close', label: t('Click to close the ring') } });
     editor.requestRender();
   }
 
@@ -349,6 +377,14 @@ export function drawTool(s: Session, source: SourceTool) {
         finishDraft();
         return;
       }
+    }
+    // (a border's first point clicked: the ring is closed on it and kept, as Enter would)
+    const first = tool === 'border' ? ringClose(d.points[0][0], d.points[0][1]) : null;
+    if (first) {
+      // (closed already, a piece of it still worked out: not closed twice)
+      if (!ringClosed()) addPoint(first, null, null);
+      finishDraft();
+      return;
     }
     const at: Vec2 = pts.length ? [nearX(editor.model!.geo, pts[0][0], p[0]), p[1]] : p;
     if (tool === 'border') {

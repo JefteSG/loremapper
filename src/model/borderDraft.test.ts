@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { keptLine, newDraft, pending, putPoint, settle, takeBack, type Leg, type LegMode } from './borderDraft';
+import { closedRing, keptLine, newDraft, pending, putPoint, settle, takeBack, type Leg, type LegMode } from './borderDraft';
 import type { Vec2 } from './types';
 
 /** A piece as the tool would give it: as drawn, final and straight; along the crest, a coarse way (a bend), not final. */
@@ -82,5 +82,31 @@ describe('a border drawn piece by piece', () => {
     putPoint(d, [10, 0], null, 'ridge', null, legOf);
     settle(d, null, [0, 0], [10, 0], [[0, 0], [5, -1], [10, 0]]);
     expect(d.legs.map((l) => l.final)).toEqual([true, false, true]);
+  });
+
+  it('closed on its first point, is kept as a ring, the first point once at each end and no other twice', () => {
+    const d = newDraft<string>();
+    putPoint(d, [0, 0], 'shore', 'free', null, legOf);
+    putPoint(d, [10, 0], null, 'free', null, legOf);
+    expect(closedRing(d)).toBe(false);
+    putPoint(d, [10, 10], null, 'free', null, legOf);
+    putPoint(d, [0, 0], null, 'free', null, legOf);
+    expect(closedRing(d)).toBe(true);
+    expect(keptLine(d)).toEqual([[0, 0], [10, 0], [10, 10], [0, 0]]);
+    // (Backspace opens it again)
+    takeBack(d);
+    expect(closedRing(d)).toBe(false);
+  });
+
+  it('closed with a piece along the crest still worked out, is not kept till that piece is', () => {
+    const d = newDraft<string>();
+    putPoint(d, [0, 0], null, 'free', null, legOf);
+    putPoint(d, [10, 0], null, 'free', null, legOf);
+    putPoint(d, [10, 10], null, 'free', null, legOf);
+    putPoint(d, [0, 0], null, 'ridge', null, legOf);
+    expect(closedRing(d)).toBe(true);
+    expect(keptLine(d)).toBeNull();
+    settle(d, null, [10, 10], [0, 0], [[10, 10], [4, 7], [0, 0]]);
+    expect(keptLine(d)).toEqual([[0, 0], [10, 0], [10, 10], [4, 7], [0, 0]]);
   });
 });
