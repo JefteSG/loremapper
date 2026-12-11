@@ -72,6 +72,8 @@ export function drawTool(s: Session, source: SourceTool) {
    * pieces final. `waiting`: Enter was pressed while a piece was being worked out.
    */
   let live: Leg | null = null;
+  /** Whether it was said, this session, that the shore needs not be drawn along. */
+  let shoreTold = false;
   let waiting = false;
   let idle: ReturnType<typeof setTimeout> | null = null;
   /** How long the pointer stays still before the final way of the piece to it is worked out, ms. */
@@ -185,7 +187,10 @@ export function drawTool(s: Session, source: SourceTool) {
     const prev = s.overlay().state;
     const at = end ? end.at : null;
     if (prev.snapMark?.kind === end?.kind && (prev.snap === at || (prev.snap && at && prev.snap[0] === at[0] && prev.snap[1] === at[1]))) return;
-    s.overlay().set({ snap: at, snapMark: end ? snapMarkOf(end) : null });
+    // (the shore, a border being drawn: said that the realm ends there, so the border may end there)
+    const mark = end ? snapMarkOf(end) : null;
+    if (mark && end?.kind === 'shore' && draft?.tool === 'border' && draft.points.length) mark.label = t('Past the shore: realms stop at the sea, Enter ends the border');
+    s.overlay().set({ snap: at, snapMark: mark });
     editor.requestRender();
   }
 
@@ -479,7 +484,13 @@ export function drawTool(s: Session, source: SourceTool) {
     if (!draft) return;
     const a = draft.points.at(-1);
     draft.on.push(null);
+    const before = draft.ends.at(-1);
     const leg = putPoint(draft, at, end, legMode(), live, (p, q, mode) => legOf(p, q, mode, false));
+    // (two points in a row put past the shore, as drawn: the shore traced by hand, which the fill needs not; said once)
+    if (leg?.mode === 'free' && before?.kind === 'shore' && end?.kind === 'shore' && !shoreTold) {
+      shoreTold = true;
+      useEditor.getState().notify(t('No need to draw along the shore: realms are filled up to the sea. A border only has to cross the land, from shore to shore.'));
+    }
     if (leg && a) refine(a, leg);
     live = null;
     waiting = false;
