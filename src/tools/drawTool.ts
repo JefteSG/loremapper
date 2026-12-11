@@ -4,12 +4,14 @@ import { addFeature, addFeatures } from '../editor/commands';
 import { addRoad } from '../editor/fieldRoads';
 import { editor } from '../editor/Editor';
 import { addCrestLine, snapToCrest } from '../editor/ranges';
-import { fillAt } from '../editor/regions';
+import { fillAt, lassoRegions } from '../editor/regions';
+import { innerPoints, lassoPieces, nextRealmColor, type LassoPiece } from '../model/lassoRealm';
+import type { TracedRegion } from '../model/regionTrace';
 import { routeBorder, routeThrough, type BorderFollow } from '../model/borderRoute';
 import type { DraftLeg } from '../render/OverlayLayer';
 import { coastFrom, type CoastFrom } from '../model/coastRoute';
 import { fillLand, shoreAt } from '../terrain/realmLand';
-import { closedRing, keptBorders, otherWay, pending, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
+import { closedRing, keptBorders, otherWay, pending, type BorderDraft, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
 import { askFinalCrest, crestKey, finalCrest, previewCrest } from '../terrain/crestWays';
 import type { BorderEnd } from '../model/borderSnap';
 import { endRef } from '../model/borderJunctions';
@@ -76,6 +78,28 @@ export function drawTool(s: Session, source: SourceTool) {
   let live: Leg | null = null;
   /** Whether the piece along the shore to the pointer is to go the other way round (4 pressed again), till its point is put. */
   let coastOther = false;
+  /**
+   * The realm the border being drawn round would fill, once its outline is closed (the lasso): worked
+   * out a moment after it closes, shown tinted, and filled with the borders when they are kept.
+   * `key`: the outline it was worked out for; `busy`: being worked out.
+   */
+  interface Lasso {
+    key: string;
+    paths: unknown;
+    busy: boolean;
+    /** The pieces of land it fills, the largest first (an island inside the outline, a piece of its own). */
+    pieces: LassoPiece<TracedRegion>[];
+    /** The realms filled already that the outline falls in. */
+    taken: Territory[];
+    /** The outline does not close: the realm would run out of it, so none is filled. */
+    leaks: boolean;
+    cut: Territory[];
+    color: string;
+  }
+  let realm: Lasso | null = null;
+  let realmTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The realm shown tinted now (the draft closed and its realm asked), or none. */
+  let shown: Lasso | null = null;
   /** Whether it was said, this session, that the shore needs not be drawn along. */
   let shoreTold = false;
   let waiting = false;
@@ -421,11 +445,17 @@ export function drawTool(s: Session, source: SourceTool) {
   function finishDraft() {
     const dr = draft;
     // (a border is kept as it is shown: not while a piece of it is being worked out)
-    if (dr?.tool === 'border' && pending(dr)) {
+    // (closed round: kept only once its realm is worked out and shown)
+    const ring = dr?.tool === 'border' && closedRing(dr) && !pending(dr) ? dr : null;
+    const lasso = ring && realm && realm.key === keyOf(ring) && realm.paths === useDoc.getState().doc.paths ? realm : null;
+    if (dr?.tool === 'border' && (pending(dr) || (ring && (!lasso || lasso.busy)))) {
       waiting = true;
       showBorderDraft();
       return;
     }
+    if (realmTimer) clearTimeout(realmTimer);
+    realmTimer = null;
+    realm = null;
     draft = null;
     live = null;
     waiting = false;
@@ -436,7 +466,13 @@ export function drawTool(s: Session, source: SourceTool) {
     if (dr.tool === 'border') {
       // (cut where it went along the shore: a border for each part)
       const kept = keptBorders(dr);
-      if (kept?.length) commitBorders(kept);
+      // (closed round land that is no realm yet: its realm filled with the borders)
+      if (kept?.length && lasso?.pieces.length && !lasso.leaks) commitRealm(kept, lasso.pieces, lasso.color, lasso.cut);
+      else if (kept?.length) {
+        commitBorders(kept);
+        if (lasso?.leaks) useEditor.getState().notify(t('The outline does not close, so no realm is filled: the borders are kept. Close it on a border or the shore, then fill it with the Territory tool.'));
+        else if (lasso?.taken.length) useEditor.getState().notify(t('This land is a realm already: {name}. The borders are kept; no realm is filled.', { name: lasso.taken.map((x) => x.name).join(', ') }));
+      }
       else if (kept && dr.legs.some((l) => l.mode === 'coast')) useEditor.getState().notify(t('Only the shore was drawn: no border is kept there, realms end at the sea.'));
       return;
     }
@@ -587,9 +623,78 @@ export function drawTool(s: Session, source: SourceTool) {
     const mode = legMode();
     const name = mode === 'ridge' ? t('Along the crest (2)') : mode === 'river' ? t('Along a river (3)') : mode === 'coast' ? coastLabel() : t('As drawn (1)');
     const busy = !!draft?.legs.some((l) => !l.final) || (live?.mode === 'ridge' && !live.final);
-    if (waiting) return t('Working out the crest: press Enter again once it is drawn');
+    if (waiting && busy) return t('Working out the crest: press Enter again once it is drawn');
+    if (shown) {
+      if (shown.busy) return waiting ? t('Working out the realm: press Enter again once it is shown') : t('Working out the realm…');
+      if (shown.leaks) return t('The outline does not close: Enter keeps the borders only');
+      if (!shown.pieces.length && shown.taken.length) return t('This land is a realm already: {name}.', { name: shown.taken.map((x) => x.name).join(', ') });
+      if (!shown.pieces.length) return t('No land inside: Enter keeps the borders only');
+      const part = shown.taken.length ? ` · ${t('{names} keep their land', { names: shown.taken.map((x) => x.name).join(', ') })}` : '';
+      return t('Enter keeps the borders and fills the realm') + part;
+    }
     return busy ? `${name} · ${t('working out the crest…')}` : name;
   }
+
+  /**
+   * The border being drawn as it closes, if it does: closed already (its last point on its first), or
+   * about to, the pointer on its first point and the piece to it known. Null if open.
+   */
+  function closedDraft(): BorderDraft<BorderEnd> | null {
+    if (draft?.tool !== 'border') return null;
+    if (closedRing(draft)) return draft;
+    const f = draft.points[0];
+    if (!live || !f || draft.points.length < 3 || live.to[0] !== f[0] || live.to[1] !== f[1] || !live.final) return null;
+    return { points: [...draft.points, f], ends: [...draft.ends, null], legs: [...draft.legs, live] };
+  }
+
+  /** The line shown of a draft, from its first point by every piece (those along the shore too). */
+  const outlineOf = (d: BorderDraft<BorderEnd>): Vec2[] => [d.points[0], ...d.legs.flatMap((l) => l.points.slice(1))];
+
+  /** A line moved by whole rounds of the map so its first point lies within it (as the borders kept are). */
+  function wrapped(pts: Vec2[]): Vec2[] {
+    const shift = editor.model!.geo.wrapX(pts[0][0]) - pts[0][0];
+    return shift ? pts.map(([x, y]) => [x + shift, y] as Vec2) : pts;
+  }
+
+  /** The realm the closed draft would fill, worked out a moment after it closes (the screen drawn first); none while it is open or a piece of it is worked out. */
+  function askRealm(): Lasso | null {
+    const ring = closedDraft();
+    if (!ring || pending(ring)) return null;
+    const outline = outlineOf(ring);
+    const paths = useDoc.getState().doc.paths;
+    const key = keyOf(ring);
+    // (the last worked out kept: the pointer back on the first point, it is not worked out again)
+    if (realm?.key === key && realm.paths === paths) return realm;
+    const used = Object.values(useDoc.getState().doc.territories).map((x) => x.color);
+    realm = { key, paths, busy: true, pieces: [], taken: [], leaks: false, cut: [], color: realm?.color ?? nextRealmColor(used) };
+    if (realmTimer) clearTimeout(realmTimer);
+    realmTimer = setTimeout(() => {
+      realmTimer = null;
+      const model = editor.model;
+      if (!model || realm?.key !== key) return;
+      const land = fillLand(model);
+      const isLand = (x: number, y: number) => {
+        const gy = Math.floor(y / land.step);
+        const gx = Math.floor(model.geo.wrapX(x) / land.step);
+        return gy >= 0 && gy < land.h && gx >= 0 && gx < land.w && land.land(gx, gy);
+      };
+      // (the land inside the outline asked at points over it, and the regions they fall in traced at once: each region a piece)
+      const inner = innerPoints(outline, isLand);
+      const lines = (keptBorders(ring) ?? []).map((k) => wrapped(k.points));
+      // (the deepest inside first: the fill starts there, away from the lines)
+      const at = inner.points.map((p) => ({ ...p, at: [model.geo.wrapX(p.at[0]), p.at[1]] as Vec2 })).sort((p, q) => q.depth - p.depth);
+      const { regionOf, cut } = lassoRegions(lines, at.map((p) => p.at));
+      realm = { ...realm, busy: false, cut, ...lassoPieces(at, inner.cell, regionOf) };
+      showBorderDraft();
+    }, 30);
+    return realm;
+  }
+
+  /** The outline of a draft closed, as a key: the realm worked out for it is known by it. */
+  const keyOf = (ring: BorderDraft<BorderEnd>) =>
+    outlineOf(ring)
+      .map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`)
+      .join(';');
 
   /** The border being drawn, piece by piece as each is led, and the piece to the pointer. */
   function showBorderDraft() {
@@ -597,7 +702,10 @@ export function drawTool(s: Session, source: SourceTool) {
     const st = useEditor.getState();
     const legs: DraftLeg[] = [...draft.legs, ...(live ? [live] : [])];
     const cursor = live ? live.to : (draft.points.at(-1) ?? null);
-    s.overlay().set({ draft: { points: draft.points, closed: false, color: hexToNumber(st.pathDefaults.border.color), cursor, corners: true, legs, label: legLabel() } });
+    shown = askRealm();
+    // (the realm the outline closes, tinted in its colour once worked out)
+    const fill = shown && !shown.busy && !shown.leaks && shown.pieces.length ? { pieces: shown.pieces.map((p) => p.region.points), color: hexToNumber(shown.color) } : undefined;
+    s.overlay().set({ draft: { points: draft.points, closed: false, color: hexToNumber(st.pathDefaults.border.color), cursor, corners: true, legs, label: legLabel(), fill } });
     editor.requestRender();
   }
 
@@ -633,6 +741,10 @@ export function drawTool(s: Session, source: SourceTool) {
     draft = null;
     live = null;
     coastOther = false;
+    realm = null;
+    shown = null;
+    if (realmTimer) clearTimeout(realmTimer);
+    realmTimer = null;
     waiting = false;
     if (idle) clearTimeout(idle);
     idle = null;
@@ -648,6 +760,36 @@ export function drawTool(s: Session, source: SourceTool) {
     if (borders.length === 1) addFeature('path', borders[0], t('Draw border'));
     else addFeatures('path', borders, t('Draw borders'));
     st.select(borders.map((b) => ({ kind: 'path' as const, id: b.id })));
+  }
+
+  /**
+   * The borders drawn round a realm and the realm they close, filled between them and the shore in
+   * its colour, all in one step of the history. The realms filled already that the borders cross
+   * are traced again with them (see editor/regions.ts watchBorders): said so.
+   */
+  function commitRealm(kept: KeptBorder<BorderEnd>[], pieces: LassoPiece<TracedRegion>[], color: string, cut: Territory[]) {
+    const st = useEditor.getState();
+    const borders = kept.map((k) => borderOf(k.points, k.ends));
+    // (the largest piece the realm, the others pieces of it: named on the map only where far from the rest)
+    const terrs = pieces.map((p, i) => {
+      const terr = territoryOf(p.region.points, p.seed, color);
+      if (i > 0) {
+        terr.showLabel = false;
+        terr.labelSize = autoNameSize(p.region.points, terr.labelSize);
+      }
+      return terr;
+    });
+    const main = terrs[0];
+    s.overlay().set({ snap: null });
+    useDoc.getState().commit(t('Draw realm'), (doc) => {
+      const added = { ...doc.territories, ...Object.fromEntries(terrs.map((x) => [x.id, x])) };
+      return {
+        paths: { ...doc.paths, ...Object.fromEntries(borders.map((b) => [b.id, b])) },
+        territories: terrs.length > 1 ? joinRealm(added, terrs.slice(1).map((x) => x.id), main.id, () => uid('realm-')) : added,
+      };
+    });
+    st.select([{ kind: 'territory', id: main.id }]);
+    if (cut.length) st.notify(t('The new borders cross {names}: their outline now follows them.', { names: cut.map((x) => x.name).join(', ') }));
   }
 
   /** A border with these points (the first moved into the map's width), put on these ends, as the tool draws it. */
@@ -763,17 +905,32 @@ export function drawTool(s: Session, source: SourceTool) {
   /** A new territory with this outline; with `seed`, one filled between the borders around that point. */
   function addTerritory(pts: Vec2[], seed?: Vec2) {
     const st = useEditor.getState();
+    const d = st.territoryDefaults;
+    const terr = territoryOf(pts, seed, d.color);
+    // one more piece of the selected territory's realm (an island of it): its name and colours, and its name on the map only where it lies far from the rest
+    const host = d.piece && st.selection.length === 1 && st.selection[0].kind === 'territory' ? useDoc.getState().doc.territories[st.selection[0].id] : null;
+    if (host) {
+      terr.showLabel = false;
+      terr.labelSize = autoNameSize(pts, host.labelSize);
+      useDoc.getState().commit(t('Draw territory'), (doc) => ({ territories: joinRealm({ ...doc.territories, [terr.id]: terr }, [terr.id], host.id, () => uid('realm-')) }));
+    } else addFeature('territory', terr, t('Draw territory'));
+    st.select([{ kind: 'territory', id: terr.id }]);
+  }
+
+  /** A new realm with this outline, in this colour, as the Territory tool makes one; `seed`, the point it was filled from (none: drawn). */
+  function territoryOf(pts: Vec2[], seed: Vec2 | undefined, color: string): Territory {
+    const st = useEditor.getState();
     const zoom = editor.zoom;
     const d = st.territoryDefaults;
     const count = Object.keys(useDoc.getState().doc.territories).length;
-    const terr: Territory = {
+    return {
       id: uid('terr-'),
       name: t('New realm {n}', { n: count + 1 }),
       type: d.type,
       points: pts,
-      color: d.color,
+      color,
       fillOpacity: 0.22,
-      borderColor: darken(d.color),
+      borderColor: darken(color),
       borderStyle: d.borderStyle,
       borderWidth: 2,
       showLabel: true,
@@ -785,14 +942,6 @@ export function drawTool(s: Session, source: SourceTool) {
       // (its edge is the borders and the shore: no line of its own over them; drawn, it is kept as traced)
       ...(seed ? { seed, fillOnly: true } : { corners: true }),
     };
-    // one more piece of the selected territory's realm (an island of it): its name and colours, and its name on the map only where it lies far from the rest
-    const host = d.piece && st.selection.length === 1 && st.selection[0].kind === 'territory' ? useDoc.getState().doc.territories[st.selection[0].id] : null;
-    if (host) {
-      terr.showLabel = false;
-      terr.labelSize = autoNameSize(pts, host.labelSize);
-      useDoc.getState().commit(t('Draw territory'), (doc) => ({ territories: joinRealm({ ...doc.territories, [terr.id]: terr }, [terr.id], host.id, () => uid('realm-')) }));
-    } else addFeature('territory', terr, t('Draw territory'));
-    st.select([{ kind: 'territory', id: terr.id }]);
   }
 
   /** Territory tool, filling: the land under the click, as far as the borders and the shore, becomes a realm. */

@@ -37,7 +37,7 @@ export interface OverlayState {
    * to point (a road laid straight), else a smooth curve; `guides`: the guides the next point
    * follows, drawn dashed; `label`: what to write by the pointer (the length of the last piece).
    */
-  draft: { points: Vec2[]; closed: boolean; color: number; cursor: Vec2 | null; corners?: boolean; guides?: { a: Vec2; b: Vec2 }[]; label?: string; legs?: DraftLeg[] } | null;
+  draft: { points: Vec2[]; closed: boolean; color: number; cursor: Vec2 | null; corners?: boolean; guides?: { a: Vec2; b: Vec2 }[]; label?: string; legs?: DraftLeg[]; fill?: { pieces: Vec2[][]; color: number } } | null;
   measure: MeasureState | null;
   marquee: { x0: number; y0: number; x1: number; y1: number } | null;
   hover: SelectionRef | null;
@@ -468,6 +468,13 @@ export class OverlayLayer implements WorldLayer {
     }
     if (s.draft && s.draft.points.length) {
       const pts = s.draft.cursor ? [...s.draft.points, s.draft.cursor] : s.draft.points;
+      // (the realm a border drawn round closes, tinted in its colour, under the line)
+      for (const piece of s.draft.fill?.pieces ?? []) {
+        if (piece.length < 3) continue;
+        g.poly(piece.flat()).fill({ color: s.draft.fill!.color, alpha: 0.3 });
+        strokePolyline(g, piece, true);
+        g.stroke({ width: 1.6 * px, color: s.draft.fill!.color, alpha: 0.9, join: 'round' });
+      }
       if (s.draft.legs) this.drawLegs(g, s.draft.legs, s.draft.color, px);
       else if (pts.length >= 2) {
         const line = s.draft.corners ? pts : sampleSpline(pts, this.zoom, s.draft.closed && pts.length > 2);
