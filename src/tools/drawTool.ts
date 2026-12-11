@@ -1030,16 +1030,25 @@ export function drawTool(s: Session, source: SourceTool) {
   }
 
   /**
+   * How a realm drawn round looks: a faint wash, and its own line, solid and plain, in its colour
+   * all round it, along the shore too (as the realms laid out by hand were asked for: «preenchimento
+   * quase transparente e borda bem visível»).
+   */
+  const LASSO_LOOK = { fillOpacity: 0.06, borderStyle: 'solid', borderWidth: 3 } as const;
+
+  /**
    * The borders drawn round a realm and the realm they close, filled between them and the shore in
    * its colour, all in one step of the history. The realms filled already that the borders cross
    * are traced again with them (see editor/regions.ts watchBorders): said so.
    */
   function commitRealm(kept: KeptBorder<BorderEnd>[], pieces: LassoPiece<TracedRegion>[], color: string, cut: Territory[]) {
     const st = useEditor.getState();
-    const borders = kept.map((k) => borderOf(k.points, k.ends));
+    // (the borders round it in its colour, darker, so its line and theirs read as one)
+    const borders = kept.map((k) => ({ ...borderOf(k.points, k.ends), color: darken(color) }));
     // (the largest piece the realm, the others pieces of it: named on the map only where far from the rest)
     const terrs = pieces.map((p, i) => {
-      const terr = territoryOf(p.region.points, p.seed, color);
+      const terr: Territory = { ...territoryOf(p.region.points, p.seed, color), ...LASSO_LOOK, borderColor: color };
+      delete terr.fillOnly;
       if (i > 0) {
         terr.showLabel = false;
         terr.labelSize = autoNameSize(p.region.points, terr.labelSize);
