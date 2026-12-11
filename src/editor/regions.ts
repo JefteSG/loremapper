@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { history } from '../model/history';
+import { inside } from '../model/lassoRealm';
 import { traceRegions, type TracedRegion } from '../model/regionTrace';
 import type { MapDocument, PathFeature, Territory, Vec2 } from '../model/types';
 import { pathLine } from '../model/curves';
@@ -31,6 +32,57 @@ export function fillAt(x: number, y: number): { region: TracedRegion | null; tak
   const regions = traceRegions(landGrid(model), borderLines(doc.paths), [...seeded.map((t) => t.seed!), [x, y]]);
   const region = regions[seeded.length];
   return { region, taken: region && region.first < seeded.length ? seeded[region.first] : null };
+}
+
+/** The most regions traced for a lasso: the pieces past these are left out. */
+const LASSO_TRACES = 8;
+
+/**
+ * The regions a lasso's points fall in: the land about each as far as the borders, the lines drawn
+ * (`lines`, not borders yet) and the shore. Traced from the first point (the deepest inside the
+ * outline, as given), then from the first point no region traced yet holds, and so on, a few times
+ * at most: one trace for each piece, not for each point. `regionOf(i)`: point i's region (its key,
+ * the order it was traced in) and the realm filled already that holds it, if one does; null if in
+ * none traced; `cut`: the realms filled already whose outline the lines change.
+ */
+export function lassoRegions(lines: Vec2[][], points: Vec2[]): { regionOf: (i: number) => { key: number; region: TracedRegion; taken: Territory | null } | null; cut: Territory[] } {
+  const model = editor.model;
+  if (!model) return { regionOf: () => null, cut: [] };
+  const doc = useDoc.getState().doc;
+  const seeded = Object.values(doc.territories).filter((x): x is Territory & { seed: Vec2 } => !!x.seed && !x.hidden);
+  const grid = landGrid(model);
+  const all = [...borderLines(doc.paths), ...lines];
+  const found: { region: TracedRegion; taken: Territory | null }[] = [];
+  const of = new Int32Array(points.length).fill(-1);
+  let cut: Territory[] = [];
+  for (let next = 0, traces = 0; next < points.length && traces < LASSO_TRACES; traces++) {
+    const regions = traceRegions(grid, all, [...seeded.map((x) => x.seed), points[next]]);
+    if (!found.length)
+      cut = seeded.filter((x, i) => {
+        const r = regions[i];
+        return !!r && r.first === i && !samePoints(r.points, x.points);
+      });
+    const r = regions[seeded.length];
+    const region = r && r.first < seeded.length ? regions[r.first]! : r;
+    // (a region traced already, from a point its outline was not seen to hold: the same piece)
+    const same = region ? found.findIndex((f) => f.region.area === region.area && f.region.points[0]?.[0] === region.points[0]?.[0] && f.region.points[0]?.[1] === region.points[0]?.[1]) : -1;
+    const key = same >= 0 ? same : found.length;
+    of[next] = key;
+    if (region) {
+      if (same < 0) found.push({ region, taken: r!.first < seeded.length ? seeded[r!.first] : null });
+      // (the points the region holds are of it: not traced again)
+      for (let i = next + 1; i < points.length; i++) if (of[i] < 0 && inside(region.points, points[i][0], points[i][1])) of[i] = key;
+    } else found.push({ region: { points: [], area: 0, first: 0 }, taken: null });
+    while (next < points.length && of[next] >= 0) next++;
+  }
+  return {
+    regionOf: (i) => {
+      const k = of[i];
+      if (k < 0 || !found[k].region.points.length) return null;
+      return { key: k, ...found[k] };
+    },
+    cut,
+  };
 }
 
 const samePoints = (a: Vec2[], b: Vec2[]) => a.length === b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1]);
