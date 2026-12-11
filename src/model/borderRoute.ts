@@ -1,24 +1,30 @@
 import { simplifyPath } from '../core/math';
 import type { Vec2 } from './types';
 import { CostHeap } from '../core/heap';
+import { routeRidge } from './ridgeRoute';
 
 /** What a border drawn from point to point keeps to between the points. */
-export type BorderFollow = 'free' | 'ridge' | 'river';
+/** How a border's piece is led: as drawn, along the crest, along a river, or along the shore (no border there: the realm ends at the sea). */
+/** How a border's pieces are led: as drawn, along a crest, a river or the shore, or the feature found between their points (auto). */
+export type BorderFollow = 'free' | 'ridge' | 'river' | 'coast' | 'auto';
 
 export interface RouteLand {
   w: number;
   h: number;
   seaLevel: number;
   heightAt(x: number, y: number): number;
+  /** Whether the map goes on round from its east edge to its west one (see RidgeLand). */
+  wrap?: boolean;
 }
 
 /**
  * The way from `a` to `b` that a border would take: along the crests of the high ground between
- * them (a watershed), or down the rivers. `rivers` are their courses as drawn. The cheapest way
- * over a grid laid on the land around the two points; it keeps off the sea and does not stray
- * far from the straight line. Both ends are kept as given.
+ * them (a watershed: see ridgeRoute.ts), or down the rivers. `rivers` are their courses as drawn.
+ * Down the rivers, the cheapest way over a grid laid on the land around the two points; it keeps
+ * off the sea and does not stray far from the straight line. Both ends are kept as given.
  */
-export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: Exclude<BorderFollow, 'free'>, rivers: Vec2[][] = []): Vec2[] {
+export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: 'ridge' | 'river', rivers: Vec2[][] = []): Vec2[] {
+  if (follow === 'ridge') return routeRidge(land, a, b);
   const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
   if (dist < 4) return [a, b];
   const reach = Math.max(8, 0.45 * dist);
@@ -32,17 +38,7 @@ export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: Exclude<B
   const gh = Math.floor((y1 - y0) / step) + 1;
   const n = gw * gh;
   const hgt = new Float32Array(n);
-  let top = -Infinity;
-  let low = Infinity;
-  for (let j = 0; j < gh; j++)
-    for (let i = 0; i < gw; i++) {
-      const v = land.heightAt(x0 + i * step + 0.5, y0 + j * step + 0.5);
-      hgt[j * gw + i] = v;
-      if (v > top) top = v;
-      if (v >= land.seaLevel && v < low) low = v;
-    }
-  if (low > top) low = top;
-  const span = Math.max(1, top - low);
+  for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) hgt[j * gw + i] = land.heightAt(x0 + i * step + 0.5, y0 + j * step + 0.5);
   // rivers on the grid: 1 on a river, less beside it
   const wet = new Float32Array(n);
   if (follow === 'river')
@@ -64,8 +60,7 @@ export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: Exclude<B
     for (let i = 0; i < gw; i++) {
       const k = j * gw + i;
       const v = hgt[k];
-      const hn = Math.min(1, Math.max(0, (v - low) / span));
-      let c = follow === 'ridge' ? 0.015 + (1 - hn) ** 3 : wet[k] ? 0.02 : 1;
+      let c = wet[k] ? 0.02 : 1;
       if (v < land.seaLevel) c += 4;
       // away from the straight line costs more
       const wx = x0 + i * step - a[0];
@@ -116,7 +111,7 @@ export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: Exclude<B
 
 /** A border through `points`, each stretch between two of them routed. */
 export function routeThrough(land: RouteLand, points: Vec2[], follow: BorderFollow, rivers: Vec2[][] = []): Vec2[] {
-  if (follow === 'free' || points.length < 2) return points;
+  if (follow === 'free' || follow === 'coast' || follow === 'auto' || points.length < 2) return points;
   const out: Vec2[] = [points[0]];
   for (let i = 1; i < points.length; i++) out.push(...routeBorder(land, points[i - 1], points[i], follow, rivers).slice(1));
   return out;

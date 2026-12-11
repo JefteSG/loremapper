@@ -4,8 +4,20 @@ import { addFeature, addFeatures } from '../editor/commands';
 import { addRoad } from '../editor/fieldRoads';
 import { editor } from '../editor/Editor';
 import { addCrestLine, snapToCrest } from '../editor/ranges';
-import { fillAt } from '../editor/regions';
-import { routeThrough } from '../model/borderRoute';
+import { fillAt, lassoRegions } from '../editor/regions';
+import { innerPoints, lassoPieces, nextRealmColor, type LassoPiece } from '../model/lassoRealm';
+import type { TracedRegion } from '../model/regionTrace';
+import { routeThrough, type BorderFollow } from '../model/borderRoute';
+import type { DraftLeg } from '../render/OverlayLayer';
+import { BorderWays, crestSoFar } from '../terrain/borderWays';
+import { fillLand } from '../terrain/realmLand';
+import { askedMode, closedRing, keptBorders, otherWay, pending, type BorderDraft, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
+import { askFinalCrest, crestKey } from '../terrain/crestWays';
+import type { BorderEnd } from '../model/borderSnap';
+import { endRef } from '../model/borderJunctions';
+import { borderLine, roundSpan, snapBorderPoint, snapMarkOf } from '../editor/borderEnds';
+import { settleOn } from '../model/borderJunctions';
+import { replaceStretch } from '../model/borderStretch';
 import { history } from '../model/history';
 import { pathLayerOf } from '../model/layers';
 import { mapSpan } from '../model/names';
@@ -22,9 +34,9 @@ import { cellsAlong, erodeRiver } from '../terrain/riverErosion';
 import { riverSnapAt, snapRiver, type SnappedRiver } from '../terrain/riverSnap';
 import { routeRiverThrough } from '../model/riverRoute';
 import { nearX } from './hitTest';
-import { CREST_SNAP_PX, GUIDE_PX, GUIDE_REACH_PX, riverSnapRadius, ROAD_SNAP_PX, snaps } from './reach';
+import { BORDER_SNAP_PX, CREST_SNAP_PX, GUIDE_PX, GUIDE_REACH_PX, riverSnapRadius, ROAD_SNAP_PX, snaps } from './reach';
 import { guideRoadPoint, type GuideRoad, type Guided } from '../model/roadGuides';
-import { curveNear, pathLine, sampleSpline } from '../model/curves';
+import { curveNear, keepTraced, pathLine, sampleSpline, TRACE_STEP } from '../model/curves';
 import { scaleAt } from '../editor/buildings';
 import { formatLength } from '../core/units';
 import type { Session } from './session';
@@ -36,7 +48,7 @@ interface FreehandDrag {
   points: Vec2[];
   startScreen: Vec2;
   moved: boolean;
-  /** A road's point is put where the pointer is, not on a road near it: the switch off, or Alt held at the press (see snaps). */
+  /** A road's point, or a border's end, is put where the pointer is, not on what is near it: the switch off, or Alt held at the press (see snaps). */
   free: boolean;
 }
 
@@ -51,8 +63,60 @@ const DRAWN_CUT_M = 12;
 
 /** The tools that draw lines, by clicks or freehand: rivers, roads, borders, realms, the crests of ranges. */
 export function drawTool(s: Session, source: SourceTool) {
-  /** Draft for click-to-add drawing (paths, territories). `on`: for each point of a road, the road it was put on (none: put freely). */
-  let draft: { tool: ToolId; points: Vec2[]; on: (string | null)[] } | null = null;
+  /**
+   * Draft for click-to-add drawing (paths, territories). `on`: for each point of a road, the road it
+   * was put on (none: put freely); `ends`: for each point of a border, what it was put on.
+   */
+  let draft: { tool: ToolId; points: Vec2[]; on: (string | null)[]; ends: (BorderEnd | null)[]; legs: Leg[]; redraw?: Redraw } | null = null;
+
+  /** A stretch of a border drawn again: the border, its two points (by their places in it) and where they stand. */
+  interface Redraw {
+    id: string;
+    from: number;
+    to: number;
+    a: Vec2;
+    b: Vec2;
+  }
+
+  /**
+   * A border is drawn piece by piece: between each two of its points a piece led as its mode says
+   * (as drawn, along the crest, along a river: see BorderFollow), chosen piece by piece. `legs[i]`
+   * runs from `draft.points[i]` to `draft.points[i + 1]`; `live` from the last point to the pointer.
+   * A piece along the crest shows a coarse way at once and the final way when it is worked out (the
+   * pointer still a moment, or the point put); the border is kept only as it is shown, all its
+   * pieces final. `waiting`: Enter was pressed while a piece was being worked out.
+   */
+  let live: Leg | null = null;
+  /** Whether the piece along the shore to the pointer is to go the other way round (4 pressed again), till its point is put. */
+  let coastOther = false;
+  /**
+   * The realm the border being drawn round would fill, once its outline is closed (the lasso): worked
+   * out a moment after it closes, shown tinted, and filled with the borders when they are kept.
+   * `key`: the outline it was worked out for; `busy`: being worked out.
+   */
+  interface Lasso {
+    key: string;
+    paths: unknown;
+    busy: boolean;
+    /** The pieces of land it fills, the largest first (an island inside the outline, a piece of its own). */
+    pieces: LassoPiece<TracedRegion>[];
+    /** The realms filled already that the outline falls in. */
+    taken: Territory[];
+    /** The outline does not close: the realm would run out of it, so none is filled. */
+    leaks: boolean;
+    cut: Territory[];
+    color: string;
+  }
+  let realm: Lasso | null = null;
+  let realmTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The realm shown tinted now (the draft closed and its realm asked), or none. */
+  let shown: Lasso | null = null;
+  /** Whether it was said, this session, that the shore needs not be drawn along. */
+  let shoreTold = false;
+  let waiting = false;
+  let idle: ReturnType<typeof setTimeout> | null = null;
+  /** How long the pointer stays still before the final way of the piece to it is worked out, ms. */
+  const IDLE_MS = 150;
 
   function down(e: PointerEvent, x: number, y: number) {
     const tool = s.tool;
@@ -65,14 +129,24 @@ export function drawTool(s: Session, source: SourceTool) {
       source.down(e, x, y);
       return;
     }
-    const d: FreehandDrag = { points: [[x, y]], startScreen: [e.clientX, e.clientY], moved: false, free: !snaps(st.snap.roads, e.altKey) };
+    const d: FreehandDrag = { points: [[x, y]], startScreen: [e.clientX, e.clientY], moved: false, free: !snaps(tool === 'border' ? st.snap.borders : st.snap.roads, e.altKey) };
     s.drag = {
       kind: 'freehand',
       move(e, x, y) {
-        const last = d.points[d.points.length - 1];
-        const px = nearX(editor.model!.geo, d.points[0][0], x);
+        const geo = editor.model!.geo;
         if (Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) > 6) d.moved = true;
-        if (d.moved && Math.hypot(px - last[0], y - last[1]) * editor.zoom > 4) d.points.push([px, y]);
+        // (every place the pointer passed since the last event, not only where it is now: the
+        // browser hands the events of a quick stroke over once a frame, and the line between two
+        // of them would cut across what was drawn)
+        const passed = e.getCoalescedEvents?.() ?? [];
+        const at: Vec2[] = passed.length > 1 ? passed.map((c) => s.world(c)) : [[x, y]];
+        for (const [cx, cy] of at) {
+          const last = d.points[d.points.length - 1];
+          const qx = nearX(geo, d.points[0][0], cx);
+          const gap = Math.hypot(qx - last[0], cy - last[1]);
+          if (d.moved && (traced(s.tool) ? gap > TRACE_STEP : gap * editor.zoom > 4)) d.points.push([qx, cy]);
+        }
+        const px = nearX(geo, d.points[0][0], x);
         // (a road laid straight, with none being laid: dragged, a straight piece from the press to the pointer)
         if (d.moved && straight() && !draft) {
           const from = roadPoint(d.points[0][0], d.points[0][1], d.free, null, null);
@@ -80,6 +154,12 @@ export function drawTool(s: Session, source: SourceTool) {
           showDraft([from.at], to.at, to.guided);
         } else if (d.moved && !straight()) showDraft(d.points, null);
         if (s.tool === 'river') showRiverSnap(x, y);
+        if (s.tool === 'border') {
+          const end = borderSnap(px, y, d.free);
+          const wet = end ? null : onRiver(px, y, d.free);
+          if (wet) showRiverMark(wet);
+          else showBorderSnap(end);
+        }
       },
       end: () => finishFreehand(d),
     };
@@ -87,6 +167,14 @@ export function drawTool(s: Session, source: SourceTool) {
 
   /** The free pointer: the draft runs on to it, and where a line's end would snap is marked. */
   function hover(x: number, y: number) {
+    // (a stretch of a border picked to be drawn again: the Border tool draws it from its first point)
+    if (s.tool === 'border' && !draft) beginRedraw();
+    const endB = s.tool === 'border' ? redrawEnd(x, y) : null;
+    if (endB) {
+      liveTo(endB);
+      showCloseMark(endB, t('Click to end the stretch here'));
+      return;
+    }
     // (a road laid straight: its next corner where the guides lead it, they shown, with the length of the piece)
     if (straight()) {
       const px = draft ? nearX(editor.model!.geo, draft.points[0][0], x) : x;
@@ -97,10 +185,27 @@ export function drawTool(s: Session, source: SourceTool) {
     }
     // (what was shown at the pointer of a road laid straight goes, laid so no more)
     leave();
-    // (a road's next point would stand on a road near the pointer: the draft runs on to there)
-    const snap = s.tool === 'road' ? roadSnap(x, y) : null;
-    if (draft) showDraft(draft.points, [nearX(editor.model!.geo, draft.points[0][0], snap ? snap.at[0] : x), snap ? snap.at[1] : y]);
+    // (a road's next point would stand on a road near the pointer, a border's on a border or past
+    // the shore near it: the draft runs on to there)
+    // (a border's first point near the pointer: a click there closes the ring, so marked)
+    const first = s.tool === 'border' ? ringClose(x, y) : null;
+    if (first) {
+      liveTo(first);
+      showCloseMark(first);
+      return;
+    }
+    const snap = s.tool === 'road' ? roadSnap(x, y) : s.tool === 'border' ? borderSnap(x, y) : null;
+    // (along a river, a border's point on the river near the pointer, if it stands on no border nor past the shore)
+    const wet = s.tool === 'border' && !snap ? onRiver(x, y) : null;
+    if (wet) {
+      if (draft?.tool === 'border') liveTo([nearX(editor.model!.geo, draft.points[0][0], wet[0]), wet[1]]);
+      showRiverMark(wet);
+      return;
+    }
+    if (draft?.tool === 'border' && s.tool === 'border') liveTo([nearX(editor.model!.geo, draft.points[0][0], snap ? snap.at[0] : x), snap ? snap.at[1] : y]);
+    else if (draft) showDraft(draft.points, [nearX(editor.model!.geo, draft.points[0][0], snap ? snap.at[0] : x), snap ? snap.at[1] : y]);
     if (s.tool === 'road') showSnap(snap ? snap.at : null);
+    if (s.tool === 'border') showBorderSnap(snap as BorderEnd | null);
     if (crestLines()) showCrestSnap(x, y);
     if (s.tool === 'river' && useEditor.getState().riverMode !== 'source') showRiverSnap(x, y);
   }
@@ -108,11 +213,8 @@ export function drawTool(s: Session, source: SourceTool) {
   /** A double click ends the draft, if there is one. */
   function dblclick(): boolean {
     if (!draft) return false;
-    // the second click of the double-click already added a point; drop it
-    if (draft.points.length > 2) {
-      draft.points.pop();
-      draft.on.pop();
-    }
+    // the second click of the double-click already added a point; drop it (not the point that closed a ring)
+    if (draft.points.length > 2 && !ringClosed()) popPoint(false);
     finishDraft();
     return true;
   }
@@ -127,6 +229,65 @@ export function drawTool(s: Session, source: SourceTool) {
     const prev = s.overlay().state.snap;
     if (prev === next || (prev && next && prev[0] === next[0] && prev[1] === next[1])) return;
     s.overlay().set({ snap: next });
+    editor.requestRender();
+  }
+
+  /**
+   * Border tool: where a point put here would stand, on another border or past the shore near it
+   * (see editor/borderEnds.ts); none: nothing is near, or the point is put freely (the switch off,
+   * or Alt held).
+   */
+  function borderSnap(x: number, y: number, free = !snaps(useEditor.getState().snap.borders, s.alt)): BorderEnd | null {
+    return free ? null : snapBorderPoint(x, y, BORDER_SNAP_PX / editor.zoom);
+  }
+
+  /** The mark of where a border's end would be put, and what it closes on there (none: nowhere). */
+  function showBorderSnap(end: BorderEnd | null) {
+    const prev = s.overlay().state;
+    const at = end ? end.at : null;
+    if (prev.snapMark?.kind === end?.kind && (prev.snap === at || (prev.snap && at && prev.snap[0] === at[0] && prev.snap[1] === at[1]))) return;
+    // (the shore, a border being drawn: said that the realm ends there, so the border may end there)
+    const mark = end ? snapMarkOf(end) : null;
+    if (mark && end?.kind === 'shore' && draft?.tool === 'border' && draft.points.length) mark.label = t('Past the shore: realms stop at the sea, Enter ends the border');
+    s.overlay().set({ snap: at, snapMark: mark });
+    editor.requestRender();
+  }
+
+  /**
+   * Border tool, along a river: the point of the river near (x, y) a point put there stands on,
+   * when it stands on no border nor past the shore (none: no river near, another mode, or the point
+   * put freely: the switch off, or Alt held).
+   */
+  function onRiver(x: number, y: number, free = !snaps(useEditor.getState().snap.borders, s.alt)): Vec2 | null {
+    return !free && legMode() === 'river' ? riverPoint(x, y) : null;
+  }
+
+  /** The mark of where a border's point would stand on a river. */
+  function showRiverMark(at: Vec2) {
+    const prev = s.overlay().state;
+    if (prev.snapMark?.kind === 'river' && prev.snap && prev.snap[0] === at[0] && prev.snap[1] === at[1]) return;
+    s.overlay().set({ snap: at, snapMark: { kind: 'river', label: t('On the river') } });
+    editor.requestRender();
+  }
+
+  /**
+   * The first point of the border being drawn, if the pointer at (x, y) is near enough to it to
+   * close the ring there (three points put at least, so the ring has a side).
+   */
+  function ringClose(x: number, y: number): Vec2 | null {
+    if (draft?.tool !== 'border' || draft.points.length < 3 || draft.redraw) return null;
+    const f = draft.points[0];
+    return Math.hypot(nearX(editor.model!.geo, f[0], x) - f[0], y - f[1]) * editor.zoom <= BORDER_SNAP_PX ? f : null;
+  }
+
+  /** Whether the border being drawn is closed already, its last point on its first (kept once its pieces are worked out). */
+  const ringClosed = () => draft?.tool === 'border' && closedRing(draft);
+
+  /** The mark that a click closes the ring, on the border's first point. */
+  function showCloseMark(at: Vec2, label = t('Click to close the ring')) {
+    const prev = s.overlay().state;
+    if (prev.snapMark?.kind === 'close' && prev.snap === at) return;
+    s.overlay().set({ snap: at, snapMark: { kind: 'close', label } });
     editor.requestRender();
   }
 
@@ -146,6 +307,11 @@ export function drawTool(s: Session, source: SourceTool) {
     if (free || !doc.systemLayers[pathLayerOf('road')].visible) return null;
     const geo = editor.model!.geo;
     return roadSnapAt(Object.values(doc.paths), [x, y], ROAD_SNAP_PX / editor.zoom, editor.zoom, undefined, (ref, at) => ref + geo.deltaX(ref, at));
+  }
+
+  /** Whether what this tool draws is kept as traced, straight from point to point: a territory, or a border not led along a crest or a river. */
+  function traced(tool: ToolId) {
+    return tool === 'territory' || (tool === 'border' && useEditor.getState().pathDefaults.border.follow === 'free');
   }
 
   /** Whether a road is being laid straight: from click to click, a corner at each, led by guides (see EditorState.pathDefaults.road). */
@@ -219,7 +385,8 @@ export function drawTool(s: Session, source: SourceTool) {
           : t === 'ridge'
             ? 0x3b2a1e
             : hexToNumber(st.territoryDefaults.color);
-    const corners = t === 'road' && st.pathDefaults.road.straight;
+    // (a territory and a border drawn freely are kept as traced, straight from point to point)
+    const corners = (t === 'road' && st.pathDefaults.road.straight) || traced(t);
     s.overlay().set({ draft: { points, closed: t === 'territory', color, cursor, ...(corners ? { corners, guides: guided?.guides ?? [], label: points.length ? guideLabel(guided) : undefined } : {}) } });
     editor.requestRender();
   }
@@ -239,18 +406,35 @@ export function drawTool(s: Session, source: SourceTool) {
         return;
       }
     } else if (d.moved && d.points.length >= 2) {
-      // freehand stroke → simplified, editable spline
+      // freehand stroke → simplified, editable line: a spline through a few points, or for a
+      // territory or a border drawn freely the stroke as traced, but for points on a straight line
       // (a border led along a crest or a river is drawn roughly: the line between its points is found on the land)
       const loose = tool === 'border' && useEditor.getState().pathDefaults.border.follow !== 'free';
-      let pts = simplifyPath(d.points, (loose ? 14 : 2.2) / editor.zoom);
-      if (tool === 'territory' && pts.length > 3) {
-        // a lasso that ends where it began must not repeat its first point
-        const [fx, fy] = pts[0];
-        const near = (p: Vec2) => Math.hypot(p[0] - fx, p[1] - fy) * editor.zoom < 14;
-        while (pts.length > 3 && near(pts[pts.length - 1])) pts = pts.slice(0, -1);
+      const pts = traced(tool) ? keepTraced(d.points, tool === 'territory') : simplifyPath(d.points, (loose ? 14 : 2.2) / editor.zoom);
+      // (a stretch drawn again in one stroke: its points put after those put already, the stroke let go by the last point of the stretch ending it)
+      if (tool === 'border' && draft?.tool === 'border' && draft.redraw) {
+        const rd = draft.redraw;
+        const geo = editor.model!.geo;
+        const last = pts[pts.length - 1];
+        const ends = Math.hypot(nearX(geo, rd.b[0], last[0]) - rd.b[0], last[1] - rd.b[1]) * editor.zoom <= BORDER_SNAP_PX;
+        const put = ends ? pts.slice(0, -1) : pts;
+        for (const p of put) addPoint([nearX(geo, rd.a[0], p[0]), p[1]], null, null);
+        if (ends) {
+          addPoint(rd.b, null, null);
+          finishDraft();
+        } else showBorderDraft();
+        return;
       }
       // (a road drawn in one stroke: each of its ends stands on the road it was begun or ended near)
       const on: (string | null)[] = pts.map(() => null);
+      // (a border drawn in one stroke: each of its ends on the border or past the shore it was begun or ended near)
+      const ends: (BorderEnd | null)[] = [null, null];
+      if (tool === 'border' && !d.free)
+        for (const [k, i] of [0, pts.length - 1].entries()) {
+          const end = borderSnap(pts[i][0], pts[i][1], false);
+          if (end) pts[i] = end.at;
+          ends[k] = end;
+        }
       if (tool === 'road' && !d.free)
         for (const i of [0, pts.length - 1]) {
           const snap = roadSnap(pts[i][0], pts[i][1], false);
@@ -258,18 +442,49 @@ export function drawTool(s: Session, source: SourceTool) {
           pts[i] = snap.at;
           on[i] = snap.id;
         }
+      // (a border led along a crest or a river, drawn in one stroke: its pieces between the stroke's
+      // points worked out, and kept when Enter is pressed, as they are shown)
+      // (along the shore, a stroke is a piece from where it is begun, if no border is being drawn, to where it is let go)
+      if (loose && (legMode() === 'coast' || legMode() === 'river')) {
+        // (along a river, each end on the river near it, if it stands on no border nor past the shore)
+        if (legMode() === 'river' && !d.free)
+          for (const [k, i] of [0, pts.length - 1].entries()) {
+            const wet = ends[k] ? null : onRiver(pts[i][0], pts[i][1], false);
+            if (wet) pts[i] = wet;
+          }
+        if (draft?.tool !== 'border' || !draft.points.length) {
+          cancelDraft();
+          draft = { tool, points: [], on: [], ends: [], legs: [] };
+          addPoint(pts[0], null, ends[0]);
+        }
+        addPoint([nearX(editor.model!.geo, draft.points[0][0], pts[pts.length - 1][0]), pts[pts.length - 1][1]], null, ends[1]);
+        showBorderDraft();
+        return;
+      }
+      if (loose) {
+        cancelDraft();
+        draft = { tool, points: [], on: [], ends: [], legs: [] };
+        pts.forEach((p, i) => addPoint(p, null, i === 0 ? ends[0] : i === pts.length - 1 ? ends[1] : null));
+        showBorderDraft();
+        return;
+      }
       draft = null;
-      commitDrawing(tool, pts, on);
+      commitDrawing(tool, pts, on, ends);
       s.overlay().set({ draft: null });
       editor.requestRender();
       return;
     }
     // click mode: add a vertex to the draft
-    if (!draft || draft.tool !== tool) draft = { tool, points: [], on: [] };
+    if (tool === 'border' && !draft) beginRedraw();
+    if (!draft || draft.tool !== tool) draft = { tool, points: [], on: [], ends: [], legs: [] };
     // (a road's point stands on a road near it, and laid straight where the guides lead it)
     const put = tool === 'road' ? roadPoint(draft.points.length ? nearX(editor.model!.geo, draft.points[0][0], d.points[0][0]) : d.points[0][0], d.points[0][1], d.free, draft.points.at(-1) ?? null, draft.points.at(-2) ?? null) : null;
     const snap = put?.on ? put : null;
-    const p = put ? put.at : d.points[0];
+    // (a border's point on a border or past the shore near it, as marked by the pointer)
+    const end = tool === 'border' ? borderSnap(d.points[0][0], d.points[0][1], d.free) : null;
+    // (along a river, else on the river near it)
+    const wet = tool === 'border' && !end ? onRiver(d.points[0][0], d.points[0][1], d.free) : null;
+    const p = put ? put.at : end ? end.at : wet ?? d.points[0];
     const pts = draft.points;
     if (tool === 'territory' && pts.length >= 3) {
       const [fx, fy] = pts[0];
@@ -278,18 +493,323 @@ export function drawTool(s: Session, source: SourceTool) {
         return;
       }
     }
-    pts.push(pts.length ? [nearX(editor.model!.geo, pts[0][0], p[0]), p[1]] : p);
+    // (a border's first point clicked: the ring is closed on it and kept, as Enter would)
+    // (the last point of a stretch drawn again clicked: the stretch ends there and is kept, as Enter would)
+    const endB = tool === 'border' ? redrawEnd(d.points[0][0], d.points[0][1]) : null;
+    if (endB) {
+      addPoint(endB, null, null);
+      finishDraft();
+      return;
+    }
+    const first = tool === 'border' ? ringClose(d.points[0][0], d.points[0][1]) : null;
+    if (first) {
+      // (closed already, a piece of it still worked out: not closed twice)
+      if (!ringClosed()) addPoint(first, null, null);
+      finishDraft();
+      return;
+    }
+    const at: Vec2 = pts.length ? [nearX(editor.model!.geo, pts[0][0], p[0]), p[1]] : p;
+    if (tool === 'border') {
+      addPoint(at, null, end);
+      showBorderDraft();
+      return;
+    }
+    pts.push(at);
     draft.on.push(snap ? snap.on : null);
+    draft.ends.push(end);
     showDraft(pts, null);
   }
 
   function finishDraft() {
     const dr = draft;
+    // (a stretch drawn again: ended on its last point, by the piece in the mode chosen if it was not clicked; kept as shown)
+    if (dr?.tool === 'border' && dr.redraw) {
+      const b = dr.redraw.b;
+      const last = dr.points[dr.points.length - 1];
+      if (dr.points.length < 2 || last[0] !== b[0] || last[1] !== b[1]) addPoint(b, null, null);
+      const end = dr.points[dr.points.length - 1];
+      if (end[0] !== b[0] || end[1] !== b[1]) return;
+      if (pending(dr)) {
+        waiting = true;
+        showBorderDraft();
+        return;
+      }
+      commitRedraw(dr, dr.redraw);
+      return;
+    }
+    // (a border is kept as it is shown: not while a piece of it is being worked out)
+    // (closed round: kept only once its realm is worked out and shown)
+    const ring = dr?.tool === 'border' && closedRing(dr) && !pending(dr) ? dr : null;
+    const lasso = ring && realm && realm.key === keyOf(ring) && realm.paths === useDoc.getState().doc.paths ? realm : null;
+    if (dr?.tool === 'border' && (pending(dr) || (ring && (!lasso || lasso.busy)))) {
+      waiting = true;
+      showBorderDraft();
+      return;
+    }
+    if (realmTimer) clearTimeout(realmTimer);
+    realmTimer = null;
+    realm = null;
     draft = null;
+    live = null;
+    waiting = false;
     s.overlay().set({ draft: null });
     editor.requestRender();
     if (!dr) return;
-    commitDrawing(dr.tool, dr.points, dr.on);
+    const ends: (BorderEnd | null)[] = [dr.ends[0] ?? null, dr.ends[dr.ends.length - 1] ?? null];
+    if (dr.tool === 'border') {
+      // (cut where it went along the shore: a border for each part)
+      const kept = keptBorders(dr);
+      // (closed round land that is no realm yet: its realm filled with the borders)
+      if (kept?.length && lasso?.pieces.length && !lasso.leaks) commitRealm(kept, lasso.pieces, lasso.color, lasso.cut);
+      else if (kept?.length) {
+        commitBorders(kept);
+        if (lasso?.leaks) useEditor.getState().notify(t('The outline does not close, so no realm is filled: the borders are kept. Close it on a border or the shore, then fill it with the Territory tool.'));
+        else if (lasso?.taken.length) useEditor.getState().notify(t('This land is a realm already: {name}. The borders are kept; no realm is filled.', { name: lasso.taken.map((x) => x.name).join(', ') }));
+      }
+      else if (kept && dr.legs.some((l) => l.mode === 'coast')) useEditor.getState().notify(t('Only the shore was drawn: no border is kept there, realms end at the sea.'));
+      return;
+    }
+    commitDrawing(dr.tool, dr.points, dr.on, ends);
+  }
+
+  // ---------------------------------------------------------------- a border, piece by piece
+
+  /** The mode the next piece of a border is led by (the Border tool's choice, set by the keys 1 to 4 or Tab). */
+  const legMode = (): BorderFollow => useEditor.getState().pathDefaults.border.follow;
+
+  /** The ways of a border's pieces on the map's land (see terrain/borderWays.ts), kept from one move of the pointer to the next; made anew for another map. */
+  let waysOn: BorderWays | null = null;
+  const ways = (): BorderWays => (waysOn?.model === editor.model ? waysOn : (waysOn = new BorderWays(editor.model!)));
+  const docPaths = () => useDoc.getState().doc.paths;
+
+  /** The point of a river a border's point near (x, y) is put on, along a river (none: no river near). */
+  const riverPoint = (x: number, y: number): Vec2 | null => ways().riverPoint(docPaths(), [x, y], riverSnapRadius(editor.zoom));
+
+  /** The piece from `a` to `b` in mode `mode`, as far as it is known now (a crest's final way, if it is worked out; its coarse way if not). */
+  function legOf(a: Vec2, b: Vec2, mode: BorderFollow, _preview: boolean): Leg {
+    return ways().leg(docPaths(), a, b, mode, { riverReach: riverSnapRadius(editor.zoom), crest: crestSoFar(editor.model!), otherWay: coastOther, straight: s.alt });
+  }
+
+  /** Whether the final way between two points is still wanted by the border being drawn. */
+  function wanted(key: string): boolean {
+    if (draft?.tool !== 'border') return false;
+    const last = draft.points.at(-1);
+    if (live && last && !live.final && crestKey(last, live.to) === key) return true;
+    return draft.legs.some((l, i) => !l.final && crestKey(draft!.points[i], l.to) === key);
+  }
+
+  /** The final way along the crest from `a` to the end of `leg`, worked out; shown on every piece it is the way of once it is. */
+  function refine(a: Vec2, leg: Leg) {
+    if (leg.final || leg.mode !== 'ridge') return;
+    const key = crestKey(a, leg.to);
+    const b = leg.to;
+    void askFinalCrest(editor.model!, a, b, () => wanted(key)).then((way) => {
+      if (way && draft?.tool === 'border' && settle(draft, live, a, b, way)) showBorderDraft();
+    });
+  }
+
+  /** The piece from the border's last point to the pointer at `to`; its final way worked out when the pointer stays still. */
+  function liveTo(to: Vec2) {
+    if (!draft?.points.length) return;
+    const a = draft.points[draft.points.length - 1];
+    const mode = pieceMode(legMode() === 'coast' ? borderSnap(to[0], to[1]) : null);
+    if (!live || live.to[0] !== to[0] || live.to[1] !== to[1] || askedMode(live) !== mode) live = legOf(a, to, mode, true);
+    if (idle) clearTimeout(idle);
+    const leg = live;
+    idle = leg.final ? null : setTimeout(() => refine(a, leg), IDLE_MS);
+    showBorderDraft();
+  }
+
+  /** A point put on the border being drawn: the piece to it led as the mode says (the piece shown to the pointer, if it ends there). */
+  /**
+   * The mode the piece from the border's last point to a point standing on `end` is led in: the
+   * mode chosen, but straight along the shore if either of its points is not past the shore (a
+   * piece along the shore runs from past it to past it).
+   */
+  function pieceMode(end: BorderEnd | null): BorderFollow {
+    const mode = legMode();
+    if (mode !== 'coast' || !draft?.points.length) return mode;
+    return draft.ends.at(-1)?.kind === 'shore' && end?.kind === 'shore' ? mode : 'free';
+  }
+
+  function addPoint(at: Vec2, _on: string | null, end: BorderEnd | null) {
+    if (!draft) return;
+    const a = draft.points.at(-1);
+    const before = draft.ends.at(-1);
+    // (along the shore, a point or the last one not past the shore: the piece put straight, as in mode 1, and the app says which)
+    const mode = pieceMode(end);
+    if (a && mode !== legMode())
+      useEditor.getState().notify(
+        before?.kind !== 'shore'
+          ? t('The last point is not past the shore, so this piece runs straight. A piece along the shore runs from past the shore to past the shore.')
+          : t('This point is not past the shore, so the piece to it runs straight. A piece along the shore runs from past the shore to past the shore.'),
+      );
+    draft.on.push(null);
+    const leg = putPoint(draft, at, end, mode, live, (p, q, m) => legOf(p, q, m, false));
+    // (two points in a row put past the shore, as drawn: the shore traced by hand, which the fill needs not; said once)
+    if (leg?.mode === 'free' && before?.kind === 'shore' && end?.kind === 'shore' && !shoreTold) {
+      shoreTold = true;
+      useEditor.getState().notify(t('No need to draw along the shore: realms are filled up to the sea. A border only has to cross the land, from shore to shore.'));
+    }
+    if (leg && a) refine(a, leg);
+    live = null;
+    coastOther = false;
+    waiting = false;
+  }
+
+  /**
+   * The last point of the draft taken away, with the piece to it (Backspace, whatever mode is
+   * chosen now); none left, the draft goes. `show`: draw the draft as it is now.
+   */
+  function popPoint(show = true) {
+    if (!draft) return;
+    draft.on.pop();
+    if (draft.tool === 'border') takeBack(draft);
+    else {
+      draft.points.pop();
+      draft.ends.pop();
+    }
+    live = null;
+    waiting = false;
+    if (!draft.points.length) cancelDraft();
+    else if (show && draft.tool === 'border') showBorderDraft();
+    else if (show) showDraft(draft.points, null);
+  }
+
+  /**
+   * 4 pressed again along the shore: the piece to the pointer shown the other way round the land
+   * (else the last piece put along the shore). Said so if there is no other way.
+   */
+  function flipCoast() {
+    if (draft?.tool !== 'border') return;
+    const last = draft.legs.at(-1);
+    const leg = live?.mode === 'coast' ? live : last?.mode === 'coast' ? last : null;
+    if (leg && otherWay(leg)) {
+      if (leg === live) coastOther = !coastOther;
+      showBorderDraft();
+    } else useEditor.getState().notify(t('There is no other way along the shore between these points.'));
+  }
+
+  /** The mode of the next piece chosen (keys 1, 2, 3 or Tab, or the tool's options): the piece to the pointer shown in it. */
+  function modeChanged() {
+    if (draft?.tool !== 'border' || !live) return;
+    liveTo(live.to);
+  }
+
+  /** What is written by the pointer for a piece along the shore: no border there, and the ways round. */
+  function coastLabel(): string {
+    const name = t('Along the shore (4): no border there');
+    const ways = live?.mode === 'coast' ? live.ways : undefined;
+    if (!ways) return name;
+    if (!ways.length) return `${name} · ${t('no shore joins these points')}`;
+    return ways.length > 1 ? `${name} · ${t('4 again: the other way round')}` : name;
+  }
+
+  /** What is written by the pointer in the automatic mode: the feature the piece to it follows, and the key that leads it so by hand. */
+  function autoLabel(): string {
+    const found = live?.auto ? live.mode : null;
+    if (found === 'coast') return t('Auto (5): along the shore, no border there · 1 straight');
+    if (found === 'river') return t('Auto (5): along a river · 1 straight');
+    if (found === 'ridge') return t('Auto (5): along the crest · 1 straight');
+    return t('Auto (5): straight, no shore, river or crest here');
+  }
+
+  /** What is written by the pointer for a piece along a river: whether the rivers join its points. */
+  function riverLabel(): string {
+    const name = t('Along a river (3)');
+    return live?.mode === 'river' && live.ways && !live.ways.length ? `${name} · ${t('no river joins these points')}` : name;
+  }
+
+  /** What is written by the pointer while a border is drawn: the mode of the piece to it, and whether a way is being worked out. */
+  function legLabel(): string {
+    const mode = legMode();
+    const name = mode === 'auto' ? autoLabel() : mode === 'ridge' ? t('Along the crest (2)') : mode === 'river' ? riverLabel() : mode === 'coast' ? (live?.mode === 'free' ? t('Along the shore (4): not past the shore at both ends, so straight') : coastLabel()) : t('As drawn (1)');
+    const busy = !!draft?.legs.some((l) => !l.final) || (live?.mode === 'ridge' && !live.final);
+    if (waiting && busy) return t('Working out the crest: press Enter again once it is drawn');
+    if (shown) {
+      if (shown.busy) return waiting ? t('Working out the realm: press Enter again once it is shown') : t('Working out the realm…');
+      if (shown.leaks) return t('The outline does not close: Enter keeps the borders only');
+      if (!shown.pieces.length && shown.taken.length) return t('This land is a realm already: {name}.', { name: shown.taken.map((x) => x.name).join(', ') });
+      if (!shown.pieces.length) return t('No land inside: Enter keeps the borders only');
+      const part = shown.taken.length ? ` · ${t('{names} keep their land', { names: shown.taken.map((x) => x.name).join(', ') })}` : '';
+      return t('Enter keeps the borders and fills the realm') + part;
+    }
+    const again = draft?.redraw ? ` · ${t('drawing the stretch again: click the ringed point to end')}` : '';
+    return (busy ? `${name} · ${t('working out the crest…')}` : name) + again;
+  }
+
+  /**
+   * The border being drawn as it closes, if it does: closed already (its last point on its first), or
+   * about to, the pointer on its first point and the piece to it known. Null if open.
+   */
+  function closedDraft(): BorderDraft<BorderEnd> | null {
+    if (draft?.tool !== 'border' || draft.redraw) return null;
+    if (closedRing(draft)) return draft;
+    const f = draft.points[0];
+    if (!live || !f || draft.points.length < 3 || live.to[0] !== f[0] || live.to[1] !== f[1] || !live.final) return null;
+    return { points: [...draft.points, f], ends: [...draft.ends, null], legs: [...draft.legs, live] };
+  }
+
+  /** The line shown of a draft, from its first point by every piece (those along the shore too). */
+  const outlineOf = (d: BorderDraft<BorderEnd>): Vec2[] => [d.points[0], ...d.legs.flatMap((l) => l.points.slice(1))];
+
+  /** A line moved by whole rounds of the map so its first point lies within it (as the borders kept are). */
+  function wrapped(pts: Vec2[]): Vec2[] {
+    const shift = editor.model!.geo.wrapX(pts[0][0]) - pts[0][0];
+    return shift ? pts.map(([x, y]) => [x + shift, y] as Vec2) : pts;
+  }
+
+  /** The realm the closed draft would fill, worked out a moment after it closes (the screen drawn first); none while it is open or a piece of it is worked out. */
+  function askRealm(): Lasso | null {
+    const ring = closedDraft();
+    if (!ring || pending(ring)) return null;
+    const outline = outlineOf(ring);
+    const paths = useDoc.getState().doc.paths;
+    const key = keyOf(ring);
+    // (the last worked out kept: the pointer back on the first point, it is not worked out again)
+    if (realm?.key === key && realm.paths === paths) return realm;
+    const used = Object.values(useDoc.getState().doc.territories).map((x) => x.color);
+    realm = { key, paths, busy: true, pieces: [], taken: [], leaks: false, cut: [], color: realm?.color ?? nextRealmColor(used) };
+    if (realmTimer) clearTimeout(realmTimer);
+    realmTimer = setTimeout(() => {
+      realmTimer = null;
+      const model = editor.model;
+      if (!model || realm?.key !== key) return;
+      const land = fillLand(model);
+      const isLand = (x: number, y: number) => {
+        const gy = Math.floor(y / land.step);
+        const gx = Math.floor(model.geo.wrapX(x) / land.step);
+        return gy >= 0 && gy < land.h && gx >= 0 && gx < land.w && land.land(gx, gy);
+      };
+      // (the land inside the outline asked at points over it, and the regions they fall in traced at once: each region a piece)
+      const inner = innerPoints(outline, isLand);
+      const lines = (keptBorders(ring) ?? []).map((k) => wrapped(k.points));
+      // (the deepest inside first: the fill starts there, away from the lines)
+      const at = inner.points.map((p) => ({ ...p, at: [model.geo.wrapX(p.at[0]), p.at[1]] as Vec2 })).sort((p, q) => q.depth - p.depth);
+      const { regionOf, cut } = lassoRegions(lines, at.map((p) => p.at), at.map((p) => p.depth));
+      realm = { ...realm, busy: false, cut, ...lassoPieces(at, inner.cell, regionOf) };
+      showBorderDraft();
+    }, 30);
+    return realm;
+  }
+
+  /** The outline of a draft closed, as a key: the realm worked out for it is known by it. */
+  const keyOf = (ring: BorderDraft<BorderEnd>) =>
+    outlineOf(ring)
+      .map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`)
+      .join(';');
+
+  /** The border being drawn, piece by piece as each is led, and the piece to the pointer. */
+  function showBorderDraft() {
+    if (draft?.tool !== 'border') return;
+    const st = useEditor.getState();
+    const legs: DraftLeg[] = [...draft.legs, ...(live ? [live] : [])];
+    const cursor = live ? live.to : (draft.points.at(-1) ?? null);
+    shown = askRealm();
+    // (the realm the outline closes, tinted in its colour once worked out)
+    const fill = shown && !shown.busy && !shown.leaks && shown.pieces.length ? { pieces: shown.pieces.map((p) => p.region.points), color: hexToNumber(shown.color) } : undefined;
+    s.overlay().set({ draft: { points: draft.points, closed: false, color: hexToNumber(st.pathDefaults.border.color), cursor, corners: true, legs, label: legLabel(), fill } });
+    editor.requestRender();
   }
 
   /** A drawn river and the valley it cuts, as one undo step. */
@@ -320,14 +840,162 @@ export function drawTool(s: Session, source: SourceTool) {
     track('first_edit');
   }
 
+  /** The stretch picked to be drawn again, if it is whole and its border is still there with its two points where they were. */
+  function stretchNow(): Redraw | null {
+    const r = useEditor.getState().stretch;
+    if (!r || r.to === null) return null;
+    const p = useDoc.getState().doc.paths[r.id];
+    if (!p || p.kind !== 'border' || p.locked || !p.points[r.from] || !p.points[r.to]) return null;
+    return { id: r.id, from: r.from, to: r.to, a: p.points[r.from], b: p.points[r.to] };
+  }
+
+  /** The Border tool takes up the stretch picked: a draft from its first point. True: one was begun. */
+  function beginRedraw(): boolean {
+    const rd = stretchNow();
+    if (!rd) return false;
+    draft = { tool: 'border', points: [], on: [], ends: [], legs: [], redraw: rd };
+    addPoint(rd.a, null, null);
+    return true;
+  }
+
+  /** The last point of the stretch being drawn again, if the pointer at (x, y) is on it (a point put at least). */
+  function redrawEnd(x: number, y: number): Vec2 | null {
+    const rd = draft?.tool === 'border' ? draft.redraw : undefined;
+    if (!rd || !draft || draft.points.length < 1) return null;
+    return Math.hypot(nearX(editor.model!.geo, rd.b[0], x) - rd.b[0], y - rd.b[1]) * editor.zoom <= BORDER_SNAP_PX ? rd.b : null;
+  }
+
+  /**
+   * The stretch drawn again kept: the border's points between its two put back by the line drawn, in
+   * one step with the borders whose ends stood on it put back on its new line; the border selected.
+   */
+  function commitRedraw(dr: BorderDraft<BorderEnd>, rd: Redraw) {
+    const line = outlineOf(dr);
+    const p = useDoc.getState().doc.paths[rd.id];
+    const st = useEditor.getState();
+    // (the border changed meanwhile, its points not where they were: nothing kept)
+    if (!p || p.points[rd.from] !== rd.a || p.points[rd.to] !== rd.b) {
+      st.notify(t('The border changed meanwhile: pick the stretch again.'));
+      cancelDraft();
+      st.set({ stretch: null });
+      return;
+    }
+    useDoc.getState().commit(t('Draw a stretch again'), (d) => {
+      const q = d.paths[rd.id];
+      if (!q) return {};
+      const after = { ...d.paths, [rd.id]: { ...q, points: replaceStretch(q.points, rd.from, rd.to, line) } };
+      return { paths: { ...after, ...settleOn(d.paths, after, rd.id, borderLine, roundSpan()) } };
+    });
+    cancelDraft();
+    st.set({ stretch: null });
+    st.select([{ kind: 'path', id: rd.id }]);
+  }
+
+  /** The stretch picked shown on the map; let go of if its border is no longer the one selected, or is gone. */
+  function syncStretch() {
+    // (asked as the map loads too, before the screen is laid out: nothing to show yet)
+    if (!editor.layers) return;
+    const st = useEditor.getState();
+    const r = st.stretch;
+    const p = r ? useDoc.getState().doc.paths[r.id] : null;
+    const selected = r && st.selection.length === 1 && st.selection[0].kind === 'path' && st.selection[0].id === r.id;
+    if (r && (!p || p.kind !== 'border' || !p.points[r.from] || (r.to !== null && !p.points[r.to]) || (!selected && !draft?.redraw))) {
+      st.set({ stretch: null });
+      return;
+    }
+    const next = r && p ? { line: r.to === null ? [] : p.points.slice(Math.min(r.from, r.to), Math.max(r.from, r.to) + 1), a: p.points[r.from], b: r.to === null ? null : p.points[r.to] } : null;
+    if (!next && !s.overlay().state.stretch) return;
+    s.overlay().set({ stretch: next });
+    editor.requestRender();
+  }
+
   function cancelDraft() {
     draft = null;
+    live = null;
+    coastOther = false;
+    realm = null;
+    shown = null;
+    if (realmTimer) clearTimeout(realmTimer);
+    realmTimer = null;
+    waiting = false;
+    if (idle) clearTimeout(idle);
+    idle = null;
     s.overlay().set({ draft: null });
     editor.requestRender();
   }
 
-  /** `on`: for each point of a road, the road it was put on (none: put freely). */
-  function commitDrawing(tool: ToolId, raw: Vec2[], on: (string | null)[] = []) {
+  /** The borders drawn piece by piece, their points as they were shown: kept straight from point to point, all in one step of the history. */
+  function commitBorders(kept: KeptBorder<BorderEnd>[]) {
+    const st = useEditor.getState();
+    const borders = kept.map((k) => borderOf(k.points, k.ends));
+    s.overlay().set({ snap: null });
+    if (borders.length === 1) addFeature('path', borders[0], t('Draw border'));
+    else addFeatures('path', borders, t('Draw borders'));
+    st.select(borders.map((b) => ({ kind: 'path' as const, id: b.id })));
+  }
+
+  /**
+   * How a realm drawn round looks: a faint wash, and its own line, solid and plain, in its colour
+   * all round it, along the shore too (as the realms laid out by hand were asked for: «preenchimento
+   * quase transparente e borda bem visível»).
+   */
+  const LASSO_LOOK = { fillOpacity: 0.06, borderStyle: 'solid', borderWidth: 3 } as const;
+
+  /**
+   * The borders drawn round a realm and the realm they close, filled between them and the shore in
+   * its colour, all in one step of the history. The realms filled already that the borders cross
+   * are traced again with them (see editor/regions.ts watchBorders): said so.
+   */
+  function commitRealm(kept: KeptBorder<BorderEnd>[], pieces: LassoPiece<TracedRegion>[], color: string, cut: Territory[]) {
+    const st = useEditor.getState();
+    // (the borders round it in its colour, darker, so its line and theirs read as one)
+    const borders = kept.map((k) => ({ ...borderOf(k.points, k.ends), color: darken(color) }));
+    // (the largest piece the realm, the others pieces of it: named on the map only where far from the rest)
+    const terrs = pieces.map((p, i) => {
+      const terr: Territory = { ...territoryOf(p.region.points, p.seed, color), ...LASSO_LOOK, borderColor: color };
+      delete terr.fillOnly;
+      if (i > 0) {
+        terr.showLabel = false;
+        terr.labelSize = autoNameSize(p.region.points, terr.labelSize);
+      }
+      return terr;
+    });
+    const main = terrs[0];
+    s.overlay().set({ snap: null });
+    useDoc.getState().commit(t('Draw realm'), (doc) => {
+      const added = { ...doc.territories, ...Object.fromEntries(terrs.map((x) => [x.id, x])) };
+      return {
+        paths: { ...doc.paths, ...Object.fromEntries(borders.map((b) => [b.id, b])) },
+        territories: terrs.length > 1 ? joinRealm(added, terrs.slice(1).map((x) => x.id), main.id, () => uid('realm-')) : added,
+      };
+    });
+    st.select([{ kind: 'territory', id: main.id }]);
+    if (cut.length) st.notify(t('The new borders cross {names}: their outline now follows them.', { names: cut.map((x) => x.name).join(', ') }));
+  }
+
+  /** A border with these points (the first moved into the map's width), put on these ends, as the tool draws it. */
+  function borderOf(points: Vec2[], ends: (BorderEnd | null)[]): PathFeature {
+    const def = useEditor.getState().pathDefaults.border;
+    const model = editor.model!;
+    const shift = model.geo.wrapX(points[0][0]) - points[0][0];
+    return {
+      id: uid('path-'),
+      kind: 'border',
+      points: points.map(([x, y]) => [x + shift, y] as Vec2),
+      width: def.share * mapSpan(model.W, model.H),
+      color: def.color,
+      style: def.style,
+      taper: false,
+      name: '',
+      hidden: false,
+      locked: false,
+      corners: true,
+      ...(ends[0] || ends[1] ? { ends: [endRef(ends[0] ?? null), endRef(ends[1] ?? null)] as PathFeature['ends'] } : {}),
+    };
+  }
+
+  /** `on`: for each point of a road, the road it was put on (none: put freely); `ends`: what a border's first and last points were put on. */
+  function commitDrawing(tool: ToolId, raw: Vec2[], on: (string | null)[] = [], ends: (BorderEnd | null)[] = []) {
     const st = useEditor.getState();
     const geo = editor.model!.geo;
     if (!raw.length) return;
@@ -343,7 +1011,7 @@ export function drawTool(s: Session, source: SourceTool) {
       const model = editor.model!;
       const rivers = def.follow === 'river' ? Object.values(useDoc.getState().doc.paths).filter((p) => p.kind === 'river' && !p.hidden && p.points.length >= 2).map((p) => riverCurve(p.points)) : [];
       // (dry lowland is land to a border's way, though it lies under the sea's level)
-      const land = { w: model.W, h: model.H, seaLevel: model.seaLevel, heightAt: (x: number, y: number) => model.landHeightAt(x, y) };
+      const land = { w: model.W, h: model.H, seaLevel: model.seaLevel, wrap: model.height.wrap, heightAt: (x: number, y: number) => model.landHeightAt(x, y) };
       const border: PathFeature = {
         id: uid('path-'),
         kind: 'border',
@@ -355,7 +1023,11 @@ export function drawTool(s: Session, source: SourceTool) {
         name: '',
         hidden: false,
         locked: false,
+        ...(def.follow === 'free' ? { corners: true } : {}),
+        // (what its ends were put on: kept, so they stay on it when it changes; see model/borderJunctions.ts)
+        ...(ends[0] || ends[1] ? { ends: [endRef(ends[0] ?? null), endRef(ends[1] ?? null)] as PathFeature['ends'] } : {}),
       };
+      s.overlay().set({ snap: null });
       addFeature('path', border, t('Draw border'));
       st.select([{ kind: 'path', id: border.id }]);
     } else if ((tool === 'river' || tool === 'road') && pts.length >= 2) {
@@ -414,28 +1086,8 @@ export function drawTool(s: Session, source: SourceTool) {
   /** A new territory with this outline; with `seed`, one filled between the borders around that point. */
   function addTerritory(pts: Vec2[], seed?: Vec2) {
     const st = useEditor.getState();
-    const zoom = editor.zoom;
     const d = st.territoryDefaults;
-    const count = Object.keys(useDoc.getState().doc.territories).length;
-    const terr: Territory = {
-      id: uid('terr-'),
-      name: t('New realm {n}', { n: count + 1 }),
-      type: d.type,
-      points: pts,
-      color: d.color,
-      fillOpacity: 0.22,
-      borderColor: darken(d.color),
-      borderStyle: d.borderStyle,
-      borderWidth: 2,
-      showLabel: true,
-      labelSize: 26 / zoom,
-      labelPos: null,
-      description: '',
-      hidden: false,
-      locked: false,
-      // (its edge is the borders and the shore: no line of its own over them)
-      ...(seed ? { seed, fillOnly: true } : {}),
-    };
+    const terr = territoryOf(pts, seed, d.color);
     // one more piece of the selected territory's realm (an island of it): its name and colours, and its name on the map only where it lies far from the rest
     const host = d.piece && st.selection.length === 1 && st.selection[0].kind === 'territory' ? useDoc.getState().doc.territories[st.selection[0].id] : null;
     if (host) {
@@ -444,6 +1096,33 @@ export function drawTool(s: Session, source: SourceTool) {
       useDoc.getState().commit(t('Draw territory'), (doc) => ({ territories: joinRealm({ ...doc.territories, [terr.id]: terr }, [terr.id], host.id, () => uid('realm-')) }));
     } else addFeature('territory', terr, t('Draw territory'));
     st.select([{ kind: 'territory', id: terr.id }]);
+  }
+
+  /** A new realm with this outline, in this colour, as the Territory tool makes one; `seed`, the point it was filled from (none: drawn). */
+  function territoryOf(pts: Vec2[], seed: Vec2 | undefined, color: string): Territory {
+    const st = useEditor.getState();
+    const zoom = editor.zoom;
+    const d = st.territoryDefaults;
+    const count = Object.keys(useDoc.getState().doc.territories).length;
+    return {
+      id: uid('terr-'),
+      name: t('New realm {n}', { n: count + 1 }),
+      type: d.type,
+      points: pts,
+      color,
+      fillOpacity: 0.22,
+      borderColor: darken(color),
+      borderStyle: d.borderStyle,
+      borderWidth: 2,
+      showLabel: true,
+      labelSize: 26 / zoom,
+      labelPos: null,
+      description: '',
+      hidden: false,
+      locked: false,
+      // (its edge is the borders and the shore: no line of its own over them; drawn, it is kept as traced)
+      ...(seed ? { seed, fillOnly: true } : { corners: true }),
+    };
   }
 
   /** Territory tool, filling: the land under the click, as far as the borders and the shore, becomes a realm. */
@@ -465,6 +1144,11 @@ export function drawTool(s: Session, source: SourceTool) {
 
   /** The pointer gone from the map, or another tool taken up: what is shown at the pointer of a road laid straight goes, but a draft being drawn stays. */
   function leave() {
+    // (the mark of where a border's end would be put goes with the pointer)
+    if (!draft && s.overlay().state.snapMark) {
+      s.overlay().set({ snap: null });
+      editor.requestRender();
+    }
     if (draft || !s.overlay().state.draft) return;
     s.overlay().set({ draft: null, snap: null });
     editor.requestRender();
@@ -482,6 +1166,10 @@ export function drawTool(s: Session, source: SourceTool) {
     showDraft,
     finishDraft,
     cancelDraft,
+    popPoint,
+    modeChanged,
+    syncStretch,
+    flipCoast,
   };
 }
 

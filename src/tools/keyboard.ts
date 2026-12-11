@@ -115,6 +115,12 @@ export function keyboard(s: Session, look: PointerLook, draw: DrawTool, measure:
       st.set({ plotInHand: false });
       return;
     }
+    // (a stretch of a border picked to be drawn again: let go of, with its draft)
+    if (st.stretch) {
+      if (draw.draft) draw.cancelDraft();
+      st.set({ stretch: null });
+      return;
+    }
     if (draw.draft) draw.cancelDraft();
     else if (s.tool === 'measure') measure.clearMeasure();
     // (working inside a detail area: Esc leaves it, once nothing is selected)
@@ -133,11 +139,8 @@ export function keyboard(s: Session, look: PointerLook, draw: DrawTool, measure:
 
   /** Delete takes away the draft's last point, or the selection, or the source being edited. */
   function remove(e: KeyboardEvent, st: ReturnType<typeof useEditor.getState>) {
-    if (draw.draft) {
-      draw.draft.points.pop();
-      if (!draw.draft.points.length) draw.cancelDraft();
-      else draw.showDraft(draw.draft.points, null);
-    } else if (st.selection.length) deleteRefs(st.selection);
+    if (draw.draft) draw.popPoint();
+    else if (st.selection.length) deleteRefs(st.selection);
     // the Building tool or Select: the plot or the buildings picked go
     else if ((st.tool === 'building' || st.tool === 'select') && st.plot) removePlot(st.plot.area, st.plot.id);
     else if ((st.tool === 'building' || st.tool === 'select') && st.buildingPick.length) {
@@ -192,6 +195,21 @@ export function keyboard(s: Session, look: PointerLook, draw: DrawTool, measure:
     return true;
   }
 
+  /** The Border tool: a digit picks how the next piece of the border is led (1 as drawn, 2 along the crest, 3 along a river, 4 along the shore); Tab, the next. */
+  function pickFollow(e: KeyboardEvent, st: ReturnType<typeof useEditor.getState>, k: string) {
+    // (4 again along the shore, a border being drawn: the piece the other way round the land)
+    if (k === '4' && st.pathDefaults.border.follow === 'coast' && draw.draft) {
+      e.preventDefault();
+      draw.flipCoast();
+      return;
+    }
+    const modes = ['free', 'ridge', 'river', 'coast', 'auto'] as const;
+    const now = modes.indexOf(st.pathDefaults.border.follow);
+    const follow = k === 'Tab' ? modes[(now + (e.shiftKey ? modes.length - 1 : 1)) % modes.length] : modes[Number(k) - 1];
+    e.preventDefault();
+    st.set({ pathDefaults: { ...st.pathDefaults, border: { ...st.pathDefaults.border, follow } } });
+  }
+
   /** A digit picks the biome to paint. */
   function pickBiome(st: ReturnType<typeof useEditor.getState>, k: string) {
     st.set({ biome: Number(k) - 1 });
@@ -229,6 +247,8 @@ export function keyboard(s: Session, look: PointerLook, draw: DrawTool, measure:
     }
     if (k === '[' || k === ']' || k === '{' || k === '}') return resize(e, st, k);
     if (st.tool === 'paint' && /^[1-8]$/.test(k)) return pickBiome(st, k);
+    // (the Border tool: 1 to 4 choose how the next piece is led; Tab, while a border is drawn, the next of them)
+    if (st.tool === 'border' && (/^[1-5]$/.test(k) || (k === 'Tab' && draw.draft))) return pickFollow(e, st, k);
     if ((st.tool === 'building' || (st.tool === 'select' && (st.buildingPick.length || st.plot))) && turnKey(e)) return;
     const tool = TOOL_KEYS[k.toLowerCase()];
     if (tool && !e.altKey) {

@@ -12,8 +12,10 @@ import { useEditor } from '../../../store/editorStore';
 import { useViewInfo } from '../../../store/viewInfo';
 import { fixedOutline, outlineCurve } from '../../../model/curves';
 import { retraceNow } from '../../../editor/regions';
+import { applyConversion, planConversion } from '../../../editor/convertRealm';
 import { ColorField, Hint, NumberField, Select, Slider, TextField, Toggle } from '../../controls/controls';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { Actions } from './Actions';
 import { SWATCHES } from '../swatches';
 import { geo } from './shared';
@@ -27,7 +29,7 @@ function TerritoryLand({ t: terr }: { t: Territory }) {
     void ensureGeography();
   });
   const g = geography ? freshGeography() : null;
-  const land = useMemo(() => (g ? landInside(g, outlineCurve(terr, 1, 2), (y) => geo().cellAreaKm2(y)) : null), [g, terr.points]);
+  const land = useMemo(() => (g ? landInside(g, outlineCurve(terr, 1, 2), (y) => geo().cellAreaKm2(y)) : null), [g, terr.points, terr.corners]);
   if (!land || !g || !geography) return null;
   const parts = [...land.byRegion.entries()]
     .sort((a, b) => b[1] - a[1])
@@ -51,10 +53,11 @@ function TerritoryLand({ t: terr }: { t: Territory }) {
 
 /** Land inside an outline, kept while neither the outline nor the land changes. */
 const landKm2Cache = new WeakMap<Vec2[], { g: Geography; km2: number }>();
-function landKm2(g: Geography, points: Vec2[]): number {
+function landKm2(g: Geography, t: { points: Vec2[]; corners?: boolean }): number {
+  const points = t.points;
   const hit = landKm2Cache.get(points);
   if (hit && hit.g === g) return hit.km2;
-  const km2 = landInside(g, outlineCurve({ points }, 1, 2), (y) => geo().cellAreaKm2(y)).km2;
+  const km2 = landInside(g, outlineCurve(t, 1, 2), (y) => geo().cellAreaKm2(y)).km2;
   landKm2Cache.set(points, { g, km2 });
   return km2;
 }
@@ -96,7 +99,7 @@ function TerritoryRealm({ t: terr }: { t: Territory }) {
           {g && (
             <div className="kv">
               <span>{t('Land in all pieces')}</span>
-              <b>{formatArea(pieces.reduce((sum, p) => sum + landKm2(g, p.points), 0), units)}</b>
+              <b>{formatArea(pieces.reduce((sum, p) => sum + landKm2(g, p), 0), units)}</b>
             </div>
           )}
           <button className="btn" onClick={() => useEditor.getState().select(pieces.map((p) => ({ kind: 'territory' as const, id: p.id })))}>
@@ -107,6 +110,35 @@ function TerritoryRealm({ t: terr }: { t: Territory }) {
       )}
     </>
   );
+}
+
+/**
+ * A realm drawn by hand made one filled between borders: worked out, said how it comes out, and kept
+ * if asked (see editor/convertRealm.ts).
+ */
+function convertToBorders(terr: Territory, units: ReturnType<typeof useEditor.getState>['units'], t: TFunction) {
+  const st = useEditor.getState();
+  const p = planConversion(terr.id);
+  if (!p) return;
+  const { plan } = p;
+  if (plan.leaks) {
+    st.notify(t('Its outline does not close against the shore and the borders there: the land it would fill runs out of it. Draw it again where it meets them.'));
+    return;
+  }
+  if (!plan.pieces.length) {
+    st.notify(plan.taken.length ? t('All its land is a realm already: {names}.', { names: plan.taken.map((x) => x.name).join(', ') }) : t('There is no land inside its outline.'));
+    return;
+  }
+  const lines = [
+    t('Convert “{name}” to borders?', { name: terr.name }),
+    t('Its land now: {before}. After: {after}.', { before: formatArea(p.km2Before, units), after: formatArea(p.km2After, units) }),
+    plan.pieces.length > 1 ? t('It comes out in {n} pieces, one realm.', { n: plan.pieces.length }) : '',
+    plan.borders.length === 1 ? t('One border is drawn where its outline crosses the land.') : t('{n} borders are drawn where its outline crosses the land.', { n: plan.borders.length }),
+    t('Where it runs over the sea or along a border there, no border is drawn: the realm ends there by itself.'),
+    plan.taken.length ? t('{names} keep their land.', { names: plan.taken.map((x) => x.name).join(', ') }) : '',
+    t('From then on it follows the borders and the shore. One step of undo brings it back.'),
+  ].filter(Boolean);
+  if (confirm(lines.join('\n\n'))) applyConversion(p);
 }
 
 /** A territory: its name and kind, its colour and border, its land, and the realm it is a piece of. */
@@ -151,6 +183,14 @@ export function TerritoryInspector({ t: terr }: { t: Territory }) {
               {t('Free the outline')}
             </button>
           </div>
+        </>
+      )}
+      {!terr.seed && !terr.locked && (
+        <>
+          <button className="btn" onClick={() => convertToBorders(terr, units, t)} title={t('Draw borders where its outline crosses the land, and fill it between them and the shore')}>
+            {t('Convert to borders')}
+          </button>
+          <Hint>{t('Its outline is its own. Converted, it is filled between borders: they are drawn where its outline crosses the land, and it follows them when they move.')}</Hint>
         </>
       )}
       <Toggle

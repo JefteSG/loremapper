@@ -1,51 +1,20 @@
 import { t } from '../i18n';
 import { history } from '../model/history';
-import { traceRegions, type TraceGrid, type TracedRegion } from '../model/regionTrace';
+import { traceLasso, type LassoRegions } from '../model/lassoTrace';
+import { traceRegions, type TracedRegion } from '../model/regionTrace';
 import type { MapDocument, PathFeature, Territory, Vec2 } from '../model/types';
-import { sampleSpline } from '../model/curves';
+import { pathLine } from '../model/curves';
 import { useDoc } from '../store/docStore';
 import { useEditor } from '../store/editorStore';
-import { drawnRows } from '../terrain/drawnHeight';
 import type { TerrainModel } from '../terrain/TerrainModel';
+import { landGrid } from '../terrain/realmLand';
 import { editor } from './Editor';
 
 /** Realms filled between borders: the land as a grid, the borders as lines, and the tracing kept in step with them. */
 
-/**
- * The land grid has at most this many cells: a map of up to 4096 × 4096 cells is read cell for
- * cell, so an island of a single cell is found and has its own shore; a larger one at every 2nd,
- * 3rd… cell.
- */
-const MAX_CELLS = 17_000_000;
-
-let landOf: { model: TerrainModel; rev: number; sea: number; grid: TraceGrid } | null = null;
-
-function landGrid(model: TerrainModel): TraceGrid {
-  const rev = model.revision.height;
-  if (landOf && landOf.model === model && landOf.rev === rev && landOf.sea === model.seaLevel) return landOf.grid;
-  const step = Math.max(1, Math.ceil(Math.sqrt((model.W * model.H) / MAX_CELLS)));
-  const w = Math.ceil(model.W / step);
-  const h = Math.ceil(model.H / step);
-  const land = new Uint8Array(w * h);
-  const sea = model.seaLevel;
-  // The land is the land the map draws: the ground as its shader smooths it (see drawnHeight.ts),
-  // not the cells' own heights, whose shore lies up to half a cell off the one on the screen.
-  if (step === 1)
-    drawnRows(w, h, model.height.wrap, (y, into) => model.height.row(y, into), (y, row) => {
-      // (dry lowland is land, though it lies under the sea's level)
-      for (let x = 0; x < w; x++) if (row[x] >= sea || model.dryAt(x, y)) land[y * w + x] = 1;
-    });
-  else
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < w; x++) if (model.drawnHeightAt((x + 0.5) * step, (y + 0.5) * step) >= sea || model.dryAt(Math.floor((x + 0.5) * step), Math.floor((y + 0.5) * step))) land[y * w + x] = 1;
-  // (an outline's shore: where that ground comes down to the sea)
-  const grid: TraceGrid = { w, h, step, land, level: (x, y) => model.drawnHeightAt(x, y) - sea };
-  landOf = { model, rev, sea, grid };
-  return grid;
-}
-
 const borders = (paths: MapDocument['paths']): PathFeature[] => Object.values(paths).filter((p) => p.kind === 'border' && !p.hidden && p.points.length >= 2);
-const borderLines = (paths: MapDocument['paths']): Vec2[][] => borders(paths).map((p) => sampleSpline(p.points, 1, false, 2));
+// (as each is drawn: a smooth curve through its points, or one drawn straight from point to point straight between them)
+const borderLines = (paths: MapDocument['paths']): Vec2[][] => borders(paths).map((p) => pathLine(p, 1, 2));
 
 /** The region around a point: the land as far as the borders and the shore. Null in the sea. */
 export function regionAt(x: number, y: number): TracedRegion | null {
@@ -63,6 +32,18 @@ export function fillAt(x: number, y: number): { region: TracedRegion | null; tak
   const regions = traceRegions(landGrid(model), borderLines(doc.paths), [...seeded.map((t) => t.seed!), [x, y]]);
   const region = regions[seeded.length];
   return { region, taken: region && region.first < seeded.length ? seeded[region.first] : null };
+}
+
+/**
+ * The regions a lasso's points fall in (see model/lassoTrace.ts), with the map's borders and the
+ * realms filled between them.
+ */
+export function lassoRegions(lines: Vec2[][], points: Vec2[], depths?: number[]): LassoRegions<Territory> {
+  const model = editor.model;
+  if (!model) return { regionOf: () => null, cut: [] };
+  const doc = useDoc.getState().doc;
+  const seeded = Object.values(doc.territories).filter((x): x is Territory & { seed: Vec2 } => !!x.seed && !x.hidden);
+  return traceLasso(landGrid(model), borderLines(doc.paths), lines, points, seeded, depths);
 }
 
 const samePoints = (a: Vec2[], b: Vec2[]) => a.length === b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1]);

@@ -11,6 +11,8 @@ import { track } from '../analytics';
 import { areaAt, enterArea, flyToSettlement } from '../editor/areas';
 import { pickLake } from '../editor/lakes';
 import { fixedOutline } from '../model/curves';
+import { junctionAt, junctionBorders, moveJunction, settleOn, withEnd, type Junction } from '../model/borderJunctions';
+import { borderLine, roundSpan, snapBorderPoint, snapMarkOf } from '../editor/borderEnds';
 import { pathLayerOf, pathShown } from '../model/layers';
 import { roadSnapAt } from '../model/roadSnap';
 import type { MapDocument, MapObject, PathFeature, PathOutlet, SelectionRef, Territory, Vec2 } from '../model/types';
@@ -23,7 +25,7 @@ import { riverSnapAt } from '../terrain/riverSnap';
 import { hitAbove, hitAny, hitPath, hitVertex, insertionIndex, lineDistance, nearX, objectHandleHit } from './hitTest';
 import type { BuildingTool } from './buildingTool';
 import type { PointerLook } from './pointerLook';
-import { BUILDING_PICK_PX, riverSnapRadius, ROAD_SNAP_PX, snaps } from './reach';
+import { BORDER_SNAP_PX, BUILDING_PICK_PX, riverSnapRadius, ROAD_SNAP_PX, snaps } from './reach';
 import type { Gesture, Session } from './session';
 import { t } from '../i18n';
 
@@ -46,6 +48,8 @@ interface VertexDrag {
   ref: SelectionRef;
   index: number;
   key: string;
+  /** A border's point: the borders as the drag began, and what goes with the point (see model/borderJunctions.ts). */
+  border?: { base: Record<string, PathFeature>; j: Junction };
 }
 /** The name of the selected symbol (moved beside it) or river or road (slid along it). */
 interface NameDrag {
@@ -89,6 +93,14 @@ export function selectTool(s: Session, look: PointerLook, building: BuildingTool
           return;
         }
       }
+      // (Shift on a point of the border selected: the stretch to draw again, its first point, then its last)
+      if (ref.kind === 'path' && e.shiftKey && doc.paths[ref.id]?.kind === 'border' && !doc.paths[ref.id].locked) {
+        const vi = hitVertex(ctx.geo, doc.paths[ref.id].points, x, y, ctx.zoom);
+        if (vi >= 0) {
+          pickStretch(ref.id, vi);
+          return;
+        }
+      }
       if ((ref.kind === 'path' || ref.kind === 'territory') && !e.shiftKey) {
         const item = ref.kind === 'path' ? doc.paths[ref.id] : doc.territories[ref.id];
         if (item && !item.locked) {
@@ -98,12 +110,15 @@ export function selectTool(s: Session, look: PointerLook, building: BuildingTool
               const min = ref.kind === 'path' ? 2 : 3;
               if (item.points.length > min) {
                 const pts = item.points.filter((_, i) => i !== vi);
-                if (ref.kind === 'path') updateFeature('path', ref.id, { points: pts }, t('Delete point'));
+                if (ref.kind === 'path' && (item as PathFeature).kind === 'border') editBorder(ref.id, pts, vi === 0 ? 0 : vi === item.points.length - 1 ? 1 : null, t('Delete point'));
+                else if (ref.kind === 'path') updateFeature('path', ref.id, { points: pts }, t('Delete point'));
                 else updateFeature('territory', ref.id, { points: pts }, t('Delete point'));
               }
               return;
             }
-            s.drag = vertexDrag({ ref, index: vi, key });
+            // (a border's point carries the ends standing on it, and the ends on its line are kept on it)
+            const border = ref.kind === 'path' && (item as PathFeature).kind === 'border' ? { base: doc.paths, j: junctionAt(doc.paths, ref.id, vi, borderLine, roundSpan()) } : undefined;
+            s.drag = vertexDrag({ ref, index: vi, key, border });
             return;
           }
           if (ref.kind === 'territory') {
@@ -151,6 +166,22 @@ export function selectTool(s: Session, look: PointerLook, building: BuildingTool
     }
     const movable = next.filter((r) => r.kind !== 'peak');
     if (movable.length) s.drag = moving({ start: [x, y], base: doc, refs: movable, moved: false, key, toggle });
+  }
+
+  /**
+   * A point of the border selected picked for the stretch to draw again: its first point, or, the
+   * first picked, its last (the same point again: picked anew). The app says what comes next.
+   */
+  function pickStretch(id: string, vi: number) {
+    const st = useEditor.getState();
+    const now = st.stretch;
+    if (now && now.id === id && now.to === null && now.from !== vi) {
+      st.set({ stretch: { id, from: now.from, to: vi } });
+      st.notify(t('Stretch picked: with the Border tool (N), draw it again from the filled point; click the ringed one to end. Esc lets it go.'));
+      return;
+    }
+    st.set({ stretch: { id, from: vi, to: null } });
+    st.notify(t('First point of the stretch: Shift-click another point of this border.'));
   }
 
   /** Nothing selected or picked any more: no line, symbol or realm, no building, no plot. */
@@ -312,8 +343,29 @@ export function selectTool(s: Session, look: PointerLook, building: BuildingTool
     const idx = insertionIndex(item.points, px, y, ref.kind === 'territory');
     const pts = item.points.slice();
     pts.splice(idx, 0, [px, y]);
-    if (ref.kind === 'path') updateFeature('path', ref.id, { points: pts }, t('Add point'));
+    if (ref.kind === 'path' && (item as PathFeature).kind === 'border') editBorder(ref.id, pts, null, t('Add point'));
+    else if (ref.kind === 'path') updateFeature('path', ref.id, { points: pts }, t('Add point'));
     else updateFeature('territory', ref.id, { points: pts }, t('Add point'));
+  }
+
+  /**
+   * A border given new points (a point put into it or taken out of it), as one step with the
+   * borders whose ends stood on its line, put back on it. `lost`: the end taken out, if one was:
+   * the new end closes on nothing.
+   */
+  function editBorder(id: string, points: Vec2[], lost: 0 | 1 | null, label: string) {
+    useDoc.getState().commit(label, (d) => {
+      const p = d.paths[id];
+      if (!p) return {};
+      const changed: PathFeature = { ...p, points };
+      if (lost !== null) {
+        const ends = withEnd(p, lost, null);
+        if (ends) changed.ends = ends;
+        else delete changed.ends;
+      }
+      const after = { ...d.paths, [id]: changed };
+      return { paths: { ...after, ...settleOn(d.paths, after, id, borderLine, roundSpan()) } };
+    });
   }
 
   /** The single selected symbol, river or road, when its name is under the pointer (and it is not locked). */
@@ -429,6 +481,10 @@ export function selectTool(s: Session, look: PointerLook, building: BuildingTool
   }
 
   function dragVertex(d: VertexDrag, x: number, y: number) {
+    if (d.border) {
+      dragBorderPoint(d, d.border, x, y);
+      return;
+    }
     const doc = useDoc.getState().doc;
     const item = d.ref.kind === 'path' ? doc.paths[d.ref.id] : doc.territories[d.ref.id];
     if (!item) return;
@@ -443,8 +499,30 @@ export function selectTool(s: Session, look: PointerLook, building: BuildingTool
     else updateFeature('territory', d.ref.id, { points: pts }, t('Edit border'), d.key);
   }
 
+  /**
+   * A border's point dragged: put on another border or past the shore near the pointer, as when a
+   * border is drawn (Alt: where the pointer is), the ends standing on it going with it and the ends
+   * on the lines that change kept on them, as one step.
+   */
+  function dragBorderPoint(d: VertexDrag, b: NonNullable<VertexDrag['border']>, x: number, y: number) {
+    const p = b.base[d.ref.id];
+    if (!p) return;
+    const geo = editor.model!.geo;
+    const end = snaps(useEditor.getState().snap.borders, s.alt) ? snapBorderPoint(x, y, BORDER_SNAP_PX / editor.zoom, junctionBorders(b.j)) : null;
+    const to = end ? end.at : ([x, y] as Vec2);
+    const at: Vec2 = [nearX(geo, p.points[d.index][0], to[0]), to[1]];
+    s.overlay().set({ snap: end ? end.at : null, snapMark: end ? snapMarkOf(end) : null });
+    const next = moveJunction(b.base, b.j, at, end, borderLine, roundSpan());
+    useDoc.getState().commit(t('Edit path'), (doc) => ({ paths: { ...doc.paths, ...next } }), d.key);
+  }
+
   /** A river's mouth dragged to a new place snaps to the water or river there (or lets go of it). */
   function endVertex(d: VertexDrag) {
+    if (d.border) {
+      s.overlay().set({ snap: null });
+      editor.requestRender();
+      return;
+    }
     if (d.ref.kind !== 'path') return;
     const paths = useDoc.getState().doc.paths;
     const p = paths[d.ref.id];

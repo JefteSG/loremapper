@@ -9,6 +9,8 @@ import { FONT_FAMILY } from './fonts';
 import type { WorldLayer } from './MapRenderer';
 import { territoryLabelPos } from './TerritoryLayer';
 import { fixedOutline, outlineCurve, pathLine, sampleSpline } from '../model/curves';
+import { looseEnds } from '../model/borderJunctions';
+import { pathLayerOf } from '../model/layers';
 import { dashes, strokePolyline } from './vectorGeometry';
 
 export interface BrushCursor {
@@ -35,7 +37,7 @@ export interface OverlayState {
    * to point (a road laid straight), else a smooth curve; `guides`: the guides the next point
    * follows, drawn dashed; `label`: what to write by the pointer (the length of the last piece).
    */
-  draft: { points: Vec2[]; closed: boolean; color: number; cursor: Vec2 | null; corners?: boolean; guides?: { a: Vec2; b: Vec2 }[]; label?: string } | null;
+  draft: { points: Vec2[]; closed: boolean; color: number; cursor: Vec2 | null; corners?: boolean; guides?: { a: Vec2; b: Vec2 }[]; label?: string; legs?: DraftLeg[]; fill?: { pieces: Vec2[][]; color: number } } | null;
   measure: MeasureState | null;
   marquee: { x0: number; y0: number; x1: number; y1: number } | null;
   hover: SelectionRef | null;
@@ -46,6 +48,12 @@ export interface OverlayState {
   crests: { lines: Vec2[][]; active: boolean }[] | null;
   /** Where a line being drawn will join another one. */
   snap: Vec2 | null;
+  /**
+   * What a border's end drawn at `snap` closes on, marked there and named by it: another border
+   * (a diamond), the shore (a ring the colour of water), or its own first point, the ring closed by
+   * a click there (two rings). None: the plain mark of a join.
+   */
+  snapMark: { kind: 'border' | 'shore' | 'close' | 'river'; label: string } | null;
   /** Water sources (the one being edited is active). */
   sources: { at: Vec2; active: boolean }[] | null;
   /** Where the water of a source being placed or moved would go: its courses, and its lakes' cells (corners). */
@@ -59,6 +67,8 @@ export interface OverlayState {
   areaDraft: { x: number; y: number; w: number; h: number; ok: boolean; text: string } | null;
   /** While working inside a detail area: its frame; the world around it is dimmed. */
   dim: { x: number; y: number; w: number; h: number } | null;
+  /** The stretch of a border picked to be drawn again: its line, its first point and its last, once picked. */
+  stretch: { line: Vec2[]; a: Vec2; b: Vec2 | null } | null;
 }
 
 /** An area smaller than this on screen (px) is marked by a dot, so it can be found from afar. */
@@ -66,6 +76,38 @@ export const AREA_DOT_PX = 8;
 const AREA_BAD = 0xff6b5b;
 
 const ACCENT = 0xf2b14a;
+/** The colour of a border's piece led along the crest, as it is drawn. */
+const CREST_LEG = 0x8a4b16;
+/** The colour of a border's piece along the shore, as it is drawn (no border kept there). */
+const COAST_LEG = 0x1f8a80;
+
+/**
+ * A piece of a border being drawn, between two of its points or from the last to the pointer,
+ * drawn as its mode says: as drawn, a plain line in the border's colour; along the crest, dashed
+ * brown; along a river, dashed blue; along the shore (where no border is kept), short teal dashes. A way not final yet (the coarse preview while the final one is
+ * worked out) is drawn dotted and faint.
+ */
+export interface DraftLeg {
+  points: Vec2[];
+  mode: 'free' | 'ridge' | 'river' | 'coast';
+  final: boolean;
+}
+/** The mark of a border's end put at the shore: the colour of water (as a source's drop). */
+const WATER_MARK = 0x2f6f9f;
+/** The mark of a border's end left loose (the border it was put on deleted). */
+const LOOSE_MARK = 0xd0342c;
+
+/** Of many points, those at least `gap` apart one from the last kept, both ends kept: where handles are drawn on a line kept as traced. */
+function spaced(points: Vec2[], gap: number): Vec2[] {
+  if (points.length < 3) return points;
+  const out: Vec2[] = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const [lx, ly] = out[out.length - 1];
+    if (Math.hypot(points[i][0] - lx, points[i][1] - ly) >= gap) out.push(points[i]);
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
 
 /** Interaction overlay: cursor, selection handles, drafts, measurement. */
 export class OverlayLayer implements WorldLayer {
@@ -83,7 +125,7 @@ export class OverlayLayer implements WorldLayer {
     fill: '#ffffff',
     stroke: { color: '#1b1612', width: 3.5, join: 'round' },
   });
-  state: OverlayState = { brush: null, draft: null, measure: null, marquee: null, hover: null, stampPreview: null, region: null, crests: null, snap: null, sources: null, waterPreview: null, areas: { show: false, active: null, hover: null, handles: false }, areaDraft: null, dim: null };
+  state: OverlayState = { brush: null, draft: null, measure: null, marquee: null, hover: null, stampPreview: null, region: null, crests: null, snap: null, snapMark: null, sources: null, waterPreview: null, areas: { show: false, active: null, hover: null, handles: false }, areaDraft: null, dim: null, stretch: null };
   private doc: MapDocument | null = null;
   private selection: SelectionRef[] = [];
   private dirty = true;
@@ -103,6 +145,8 @@ export class OverlayLayer implements WorldLayer {
 
   set(patch: Partial<OverlayState>) {
     this.state = { ...this.state, ...patch };
+    // (a join marked anew is a plain one, unless said what a border's end closes on there)
+    if ('snap' in patch && !('snapMark' in patch)) this.state.snapMark = null;
     this.dirty = true;
   }
 
@@ -117,6 +161,30 @@ export class OverlayLayer implements WorldLayer {
     this.dirty = false;
     this.zoom = zoom;
     this.draw();
+  }
+
+  /** The pieces of a border being drawn, each as its mode says (see DraftLeg). */
+  private drawLegs(g: Graphics, legs: DraftLeg[], color: number, px: number) {
+    for (const leg of legs) {
+      if (leg.points.length < 2) continue;
+      // (a light edge under it, so a dashed piece reads over any ground)
+      strokePolyline(g, leg.points);
+      g.stroke({ width: 4.4 * px, color: 0xffffff, alpha: leg.final ? 0.55 : 0.3, cap: 'round', join: 'round' });
+      const ink = leg.mode === 'ridge' ? CREST_LEG : leg.mode === 'river' ? WATER_MARK : leg.mode === 'coast' ? COAST_LEG : color;
+      if (!leg.final) {
+        for (const piece of dashes(leg.points, 2 * px, 4 * px)) strokePolyline(g, piece);
+        g.stroke({ width: 2.2 * px, color: ink, alpha: 0.6, cap: 'round' });
+      } else if (leg.mode === 'coast') {
+        for (const piece of dashes(leg.points, 4 * px, 5 * px)) strokePolyline(g, piece);
+        g.stroke({ width: 2.4 * px, color: ink, alpha: 0.9, cap: 'round' });
+      } else if (leg.mode === 'free') {
+        strokePolyline(g, leg.points);
+        g.stroke({ width: 2.4 * px, color: ink, alpha: 0.95, cap: 'round', join: 'round' });
+      } else {
+        for (const piece of dashes(leg.points, 9 * px, 4 * px)) strokePolyline(g, piece);
+        g.stroke({ width: 2.8 * px, color: ink, alpha: 0.95, cap: 'round', join: 'round' });
+      }
+    }
   }
 
   private text(i: number, s: string, x: number, y: number) {
@@ -286,7 +354,8 @@ export class OverlayLayer implements WorldLayer {
           if (!isHover) {
             strokePolyline(g, p.points);
             g.stroke({ width: 1 * px, color: 0xffffff, alpha: 0.6 });
-            p.points.forEach(([x, y], i) => this.handle(x, y, i === 0 || i === p.points.length - 1 ? 5 : 4, i === 0 ? 0x8fd0ff : 0xffffff));
+            const ends = new Set([p.points[0], p.points[p.points.length - 1]]);
+            for (const q of p.kind === 'border' && p.corners ? spaced(p.points, 6 * px) : p.points) this.handle(q[0], q[1], ends.has(q) ? 5 : 4, q === p.points[0] ? 0x8fd0ff : 0xffffff);
           }
         } else if (ref.kind === 'territory') {
           const t = doc.territories[ref.id];
@@ -295,7 +364,8 @@ export class OverlayLayer implements WorldLayer {
           g.poly(pts.flat()).stroke({ width: 3 * px, color, alpha: 0.8 * alpha });
           if (!isHover) {
             // (a traced outline is not moved corner by corner)
-            if (!fixedOutline(t)) for (const [x, y] of t.points) this.handle(x, y, 4);
+            // (of an outline kept as traced, a handle where they would not crowd one on another)
+            if (!fixedOutline(t)) for (const [x, y] of t.corners ? spaced(t.points, 6 * px) : t.points) this.handle(x, y, 4);
             const [lx, ly] = territoryLabelPos(t);
             this.handle(lx, ly, 5, ACCENT);
           }
@@ -364,9 +434,48 @@ export class OverlayLayer implements WorldLayer {
         g.circle(x - 1.6 * px, y - 1.6 * px, 1.6 * px).fill({ color: 0xffffff, alpha: 0.8 });
       }
     }
+    // the stretch of a border picked to be drawn again: the accent along it, over a light edge; its first point filled, its last ringed
+    if (s.stretch) {
+      const { line, a, b } = s.stretch;
+      if (line.length >= 2) {
+        strokePolyline(g, line);
+        g.stroke({ width: 7 * px, color: 0xffffff, alpha: 0.7, cap: 'round', join: 'round' });
+        strokePolyline(g, line);
+        g.stroke({ width: 3.5 * px, color: ACCENT, alpha: 1, cap: 'round', join: 'round' });
+      }
+      g.circle(a[0], a[1], 6 * px).fill({ color: ACCENT, alpha: 1 }).stroke({ width: 2 * px, color: 0xffffff, alpha: 1 });
+      if (b) g.circle(b[0], b[1], 6 * px).fill({ color: 0xffffff, alpha: 0.95 }).stroke({ width: 2.5 * px, color: ACCENT, alpha: 1 });
+    }
+    // borders' ends left loose by a border deleted: a red ring crossed, until they are put on something again
+    if (this.doc && this.doc.systemLayers[pathLayerOf('border')].visible)
+      for (const e of looseEnds(this.doc.paths)) {
+        const [x, y] = e.at;
+        const r = 6 * px;
+        g.circle(x, y, r).fill({ color: 0xffffff, alpha: 0.9 }).stroke({ width: 2.5 * px, color: LOOSE_MARK, alpha: 1 });
+        g.moveTo(x - r * 0.55, y - r * 0.55).lineTo(x + r * 0.55, y + r * 0.55).moveTo(x + r * 0.55, y - r * 0.55).lineTo(x - r * 0.55, y + r * 0.55).stroke({ width: 2 * px, color: LOOSE_MARK, alpha: 1 });
+      }
     if (s.snap) {
-      g.circle(s.snap[0], s.snap[1], 7 * px).stroke({ width: 2 * px, color: ACCENT, alpha: 1 });
-      g.circle(s.snap[0], s.snap[1], 2.5 * px).fill({ color: ACCENT, alpha: 1 });
+      const [x, y] = s.snap;
+      if (s.snapMark?.kind === 'border') {
+        const r = 7 * px;
+        g.poly([x, y - r, x + r, y, x, y + r, x - r, y]).fill({ color: 0xffffff, alpha: 0.9 }).stroke({ width: 2 * px, color: ACCENT, alpha: 1 });
+        g.circle(x, y, 2.2 * px).fill({ color: ACCENT, alpha: 1 });
+      } else if (s.snapMark?.kind === 'close') {
+        // (a click there closes the ring: two rings, round the border's first point)
+        g.circle(x, y, 9 * px).fill({ color: 0xffffff, alpha: 0.85 }).stroke({ width: 2.2 * px, color: ACCENT, alpha: 1 });
+        g.circle(x, y, 4.5 * px).stroke({ width: 2 * px, color: ACCENT, alpha: 1 });
+      } else if (s.snapMark?.kind === 'river') {
+        // (on a river: a ring in the water's colour, its middle on the river's line)
+        g.circle(x, y, 6 * px).stroke({ width: 2.5 * px, color: WATER_MARK, alpha: 1 });
+        g.circle(x, y, 2 * px).fill({ color: WATER_MARK, alpha: 1 });
+      } else if (s.snapMark?.kind === 'shore') {
+        g.circle(x, y, 7 * px).fill({ color: 0xffffff, alpha: 0.85 }).stroke({ width: 2.5 * px, color: WATER_MARK, alpha: 1 });
+        g.circle(x, y, 2.5 * px).fill({ color: WATER_MARK, alpha: 1 });
+      } else {
+        g.circle(x, y, 7 * px).stroke({ width: 2 * px, color: ACCENT, alpha: 1 });
+        g.circle(x, y, 2.5 * px).fill({ color: ACCENT, alpha: 1 });
+      }
+      if (s.snapMark) this.text(ti++, s.snapMark.label, x, y + 18 * px);
     }
 
     // draft polyline / polygon
@@ -377,12 +486,20 @@ export class OverlayLayer implements WorldLayer {
     }
     if (s.draft && s.draft.points.length) {
       const pts = s.draft.cursor ? [...s.draft.points, s.draft.cursor] : s.draft.points;
-      if (pts.length >= 2) {
+      // (the realm a border drawn round closes, tinted in its colour, under the line)
+      for (const piece of s.draft.fill?.pieces ?? []) {
+        if (piece.length < 3) continue;
+        g.poly(piece.flat()).fill({ color: s.draft.fill!.color, alpha: 0.3 });
+        strokePolyline(g, piece, true);
+        g.stroke({ width: 1.6 * px, color: s.draft.fill!.color, alpha: 0.9, join: 'round' });
+      }
+      if (s.draft.legs) this.drawLegs(g, s.draft.legs, s.draft.color, px);
+      else if (pts.length >= 2) {
         const line = s.draft.corners ? pts : sampleSpline(pts, this.zoom, s.draft.closed && pts.length > 2);
         strokePolyline(g, line, s.draft.closed && pts.length > 2);
         g.stroke({ width: 2.2 * px, color: s.draft.color, alpha: 0.95, cap: 'round', join: 'round' });
       }
-      for (const [x, y] of s.draft.points) this.handle(x, y, 3.5);
+      for (const [x, y] of spaced(s.draft.points, 6 * px)) this.handle(x, y, 3.5);
       if (s.draft.label && s.draft.cursor) this.text(ti++, s.draft.label, s.draft.cursor[0], s.draft.cursor[1] - 10 * px);
     }
 

@@ -7,6 +7,7 @@ import type { BrushParams } from '../terrain/brushes';
 import type { ResolvedPeak } from '../terrain/peaks';
 import type { BorderStyle, RoadStyle, SelectionRef, TerritoryType, Vec2 } from '../model/types';
 import type { BorderFollow } from '../model/borderRoute';
+import type { Stretch } from '../model/borderStretch';
 import type { BuildingShape } from '../model/buildings';
 import type { PlotUse } from '../model/plots';
 import type { SettlementKind } from '../model/steads';
@@ -133,10 +134,11 @@ interface EditorState {
   plotShape: { w: number; d: number; rot: number; use: PlotUse; crop?: number };
   /**
    * Whether what is put down is drawn to what is near it: a road's point onto a road near it
-   * (`roads`), a building to the road beside it and wall to wall with a neighbour (`buildings`).
+   * (`roads`), a building to the road beside it and wall to wall with a neighbour (`buildings`),
+   * a border's end onto another border or past the shore (`borders`, see model/borderSnap.ts).
    * Alt held does the other way for the while. Remembered in this browser (see setSnap).
    */
-  snap: { roads: boolean; buildings: boolean };
+  snap: { roads: boolean; buildings: boolean; borders: boolean };
   /** Whether the Building tool, at work on plots, has a plot in hand: a click on open ground lays one. As with a building (see buildingInHand), a use chosen takes one in hand, a plot picked or let go of leaves the hand empty. */
   plotInHand: boolean;
   /** The detail area being worked inside (its relief brushes shape its own grid), if any. */
@@ -212,6 +214,8 @@ interface EditorState {
   referenceEdit: boolean;
   /** River tool: paint water with a brush, draw a river as a path, or place a source and let the water find its way. */
   riverMode: 'brush' | 'path' | 'source';
+  /** The stretch of a border picked (Shift-click two of its points with Select) to be drawn again with the Border tool. */
+  stretch: Stretch | null;
   /** River tool, sources: how much water a new source gives, m³/s. */
   sourceQ: number;
   /** New sources: null follows discharge, a number sets the width in metres. */
@@ -301,18 +305,18 @@ function storedPanelHidden(): boolean {
 
 const SNAP_KEY = 'loremapper.snap';
 
-/** Whether roads and buildings are drawn to what is near them, as last set in this browser (both, at first). */
+/** Whether roads, buildings and borders' ends are drawn to what is near them, as last set in this browser (all, at first). */
 function storedSnap(): EditorState['snap'] {
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(SNAP_KEY) ?? '{}');
     const k = (kept ?? {}) as Partial<EditorState['snap']>;
-    return { roads: k.roads !== false, buildings: k.buildings !== false };
+    return { roads: k.roads !== false, buildings: k.buildings !== false, borders: k.borders !== false };
   } catch {
-    return { roads: true, buildings: true };
+    return { roads: true, buildings: true, borders: true };
   }
 }
 
-/** Roads or buildings drawn to what is near them, or not (and the choice remembered in this browser). */
+/** Roads, buildings or borders' ends drawn to what is near them, or not (and the choice remembered in this browser). */
 export function setSnap(what: keyof EditorState['snap'], on: boolean) {
   const snap = { ...useEditor.getState().snap, [what]: on };
   useEditor.getState().set({ snap });
@@ -418,6 +422,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   viewProjection: null,
   referenceEdit: false,
   riverMode: 'path',
+  stretch: null,
   sourceQ: 1,
   sourceWidthM: null,
   activeSource: null,
