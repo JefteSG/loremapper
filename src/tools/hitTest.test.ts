@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Geo } from '../core/geo';
 import { flatMap } from '../core/planet';
-import { emptyDocument, type PathFeature } from '../model/types';
-import { hitPath, type HitContext } from './hitTest';
+import { emptyDocument, type PathFeature, type Territory } from '../model/types';
+import { hitAny, hitPath, type HitContext } from './hitTest';
 
 describe('picking a physically thin river', () => {
   it.each([0.25, 4, 1000])('keeps a six-pixel tolerance at zoom %s', (zoom) => {
@@ -84,3 +84,22 @@ describe('picking a line among thousands', () => {
     expect(hitPath(ctx, 1500, 1500)).toBeNull();
   });
 });
+
+describe('a click on the edge of a realm', () => {
+  // a realm, the square 100..200 drawn 8 px wide at zoom 1, filled between a border along x = 103 (its west side, traced 3 cells off it) and the shore
+  const realm: Territory = { id: 't', name: 'A', type: 'kingdom', points: [[100, 100], [200, 100], [200, 200], [100, 200]], color: '#c33', fillOpacity: 0.06, borderColor: '#c33', borderStyle: 'solid', borderWidth: 8, showLabel: false, labelSize: 1, labelPos: null, description: '', hidden: false, locked: false, corners: true, seed: [150, 150] };
+  const border: PathFeature = { id: 'b', kind: 'border', points: [[103, 50], [103, 250]], width: 1, color: '#c33', style: 'solid', taper: false, name: '', hidden: false, locked: false, corners: true };
+  const ctx: HitContext = { geo: new Geo(flatMap(6000, 6000)), zoom: 1, doc: { ...emptyDocument(), paths: { b: border }, territories: { t: realm } }, peaks: [], labelBounds: () => null, peakMin: 0, layersVisible: { objects: true, territories: true, labels: true, peaks: true } };
+
+  it("picks the border that edge is, where the realm's line lies a little off it", () => {
+    // (on the realm's line, 12 px from the border: past the border's own six pixels)
+    expect(hitPath(ctx, 91, 150)).toBeNull();
+    expect(hitAny(ctx, 109.5, 150)).toEqual({ kind: 'path', id: 'b' });
+  });
+
+  it('picks the realm inside it, and on an edge along the shore where no border runs', () => {
+    expect(hitAny(ctx, 150, 150)).toEqual({ kind: 'territory', id: 't' });
+    expect(hitAny(ctx, 150, 196)).toEqual({ kind: 'territory', id: 't' });
+  });
+});
+

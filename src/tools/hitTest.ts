@@ -149,8 +149,47 @@ export function hitAny(ctx: HitContext, x: number, y: number): SelectionRef | nu
   const path = hitPath(ctx, x, y);
   if (path) return { kind: 'path', id: path };
   const terr = hitTerritory(ctx, x, y);
-  if (terr) return { kind: 'territory', id: terr };
+  // (on the edge of a realm, where a border is: the border, which is what is edited, not the realm)
+  if (terr) {
+    const border = edgeBorder(ctx, terr, x, y);
+    return border ? { kind: 'path', id: border } : { kind: 'territory', id: terr };
+  }
   return null;
+}
+
+/**
+ * The border under the edge of realm `id` at (x, y), if the point is on its edge as drawn (its line
+ * and a few pixels beside it) and a border runs there: the realm's line is drawn over its borders,
+ * a little off them where the land is traced on a coarser grid, so a click on it is a click on the
+ * border. None on an edge along the shore, or inside the realm.
+ */
+export function edgeBorder(ctx: HitContext, id: string, x: number, y: number): string | null {
+  const t = ctx.doc.territories[id];
+  if (!t) return null;
+  const edge = (Math.max(t.borderWidth, 2) / 2 + 6) / ctx.zoom;
+  const px = nearX(ctx.geo, t.points[0][0], x);
+  const poly = outlineCurve(t, ctx.zoom, 10);
+  let onEdge = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length && !onEdge; j = i++) onEdge = distToSegment(px, y, poly[j][0], poly[j][1], poly[i][0], poly[i][1]) <= edge;
+  if (!onEdge) return null;
+  // (the border nearest, as far off as the realm's line may lie from it and the pointer's few pixels)
+  const reach = edge + 6 / ctx.zoom;
+  let best: string | null = null;
+  let bestD = reach;
+  for (const p of Object.values(ctx.doc.paths)) {
+    if (p.kind !== 'border' || p.points.length < 2 || !pathShown(ctx.doc, p) || ctx.doc.systemLayers[pathLayerOf(p.kind)].locked) continue;
+    const qx = nearX(ctx.geo, p.points[0][0], x);
+    if (!curveNear(p.points, qx, y, reach)) continue;
+    const pts = pathLine(p, ctx.zoom, 8);
+    for (let i = 1; i < pts.length; i++) {
+      const d = distToSegment(qx, y, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+      if (d < bestD) {
+        bestD = d;
+        best = p.id;
+      }
+    }
+  }
+  return best;
 }
 
 /** Index of the control point near (x, y), if any. */
