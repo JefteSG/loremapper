@@ -707,7 +707,7 @@ export function drawTool(s: Session, source: SourceTool) {
   function liveTo(to: Vec2) {
     if (!draft?.points.length) return;
     const a = draft.points[draft.points.length - 1];
-    const mode = legMode();
+    const mode = pieceMode(legMode() === 'coast' ? borderSnap(to[0], to[1]) : null);
     if (!live || live.to[0] !== to[0] || live.to[1] !== to[1] || askedMode(live) !== mode) live = legOf(a, to, mode, true);
     if (idle) clearTimeout(idle);
     const leg = live;
@@ -716,17 +716,31 @@ export function drawTool(s: Session, source: SourceTool) {
   }
 
   /** A point put on the border being drawn: the piece to it led as the mode says (the piece shown to the pointer, if it ends there). */
+  /**
+   * The mode the piece from the border's last point to a point standing on `end` is led in: the
+   * mode chosen, but straight along the shore if either of its points is not past the shore (a
+   * piece along the shore runs from past it to past it).
+   */
+  function pieceMode(end: BorderEnd | null): BorderFollow {
+    const mode = legMode();
+    if (mode !== 'coast' || !draft?.points.length) return mode;
+    return draft.ends.at(-1)?.kind === 'shore' && end?.kind === 'shore' ? mode : 'free';
+  }
+
   function addPoint(at: Vec2, _on: string | null, end: BorderEnd | null) {
     if (!draft) return;
     const a = draft.points.at(-1);
     const before = draft.ends.at(-1);
-    // (a piece along the shore runs from past the shore to past the shore: else the point is not put)
-    if (a && legMode() === 'coast' && (before?.kind !== 'shore' || end?.kind !== 'shore')) {
-      useEditor.getState().notify(t('A piece along the shore runs from the shore to the shore: put both its points past the shore.'));
-      return;
-    }
+    // (along the shore, a point or the last one not past the shore: the piece put straight, as in mode 1, and the app says which)
+    const mode = pieceMode(end);
+    if (a && mode !== legMode())
+      useEditor.getState().notify(
+        before?.kind !== 'shore'
+          ? t('The last point is not past the shore, so this piece runs straight. A piece along the shore runs from past the shore to past the shore.')
+          : t('This point is not past the shore, so the piece to it runs straight. A piece along the shore runs from past the shore to past the shore.'),
+      );
     draft.on.push(null);
-    const leg = putPoint(draft, at, end, legMode(), live, (p, q, mode) => legOf(p, q, mode, false));
+    const leg = putPoint(draft, at, end, mode, live, (p, q, m) => legOf(p, q, m, false));
     // (two points in a row put past the shore, as drawn: the shore traced by hand, which the fill needs not; said once)
     if (leg?.mode === 'free' && before?.kind === 'shore' && end?.kind === 'shore' && !shoreTold) {
       shoreTold = true;
@@ -804,7 +818,7 @@ export function drawTool(s: Session, source: SourceTool) {
   /** What is written by the pointer while a border is drawn: the mode of the piece to it, and whether a way is being worked out. */
   function legLabel(): string {
     const mode = legMode();
-    const name = mode === 'auto' ? autoLabel() : mode === 'ridge' ? t('Along the crest (2)') : mode === 'river' ? riverLabel() : mode === 'coast' ? coastLabel() : t('As drawn (1)');
+    const name = mode === 'auto' ? autoLabel() : mode === 'ridge' ? t('Along the crest (2)') : mode === 'river' ? riverLabel() : mode === 'coast' ? (live?.mode === 'free' ? t('Along the shore (4): not past the shore at both ends, so straight') : coastLabel()) : t('As drawn (1)');
     const busy = !!draft?.legs.some((l) => !l.final) || (live?.mode === 'ridge' && !live.final);
     if (waiting && busy) return t('Working out the crest: press Enter again once it is drawn');
     if (shown) {
