@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { traceLasso } from './lassoTrace';
-import type { TraceGrid } from './regionTrace';
+import { traceRegions, type TraceGrid } from './regionTrace';
 import type { Vec2 } from './types';
 
 describe('the regions a lasso falls in', () => {
@@ -40,5 +40,30 @@ describe('the regions a lasso falls in', () => {
     const r = traceLasso(grid, [], [ring], points, [], [1, 1]);
     expect(r.regionOf(0)?.key).toBe(0);
     expect(r.regionOf(1)?.key).toBe(1);
+  });
+
+  it('a realm filled already is cut only if its land changes by more than a few cells', () => {
+    // (a realm west of a wall, filled already; a ring east of it, its side on the wall)
+    const wall: Vec2[] = [
+      [100, 0],
+      [100, 400],
+    ];
+    const west = traceRegions(grid, [wall], [[50, 200]])[0]!;
+    const realm = { seed: [50, 200] as Vec2, points: west.points };
+    const touching: Vec2[] = [
+      [100, 150],
+      [200, 150],
+      [200, 250],
+      [100, 250],
+    ];
+    expect(traceLasso(grid, [wall], [touching], [[150, 200]], [realm]).cut).toEqual([]);
+    const across: Vec2[] = [
+      [60, 150],
+      [200, 150],
+      [200, 250],
+      [60, 250],
+      [60, 150],
+    ];
+    expect(traceLasso(grid, [wall], [across], [[150, 200]], [realm]).cut).toEqual([realm]);
   });
 });

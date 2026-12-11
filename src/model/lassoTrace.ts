@@ -50,7 +50,7 @@ export function traceLasso<T extends { seed: Vec2; points: Vec2[] }>(grid: Trace
     if (!found.length)
       cut = seeded.filter((x, i) => {
         const r = regions[i];
-        return !!r && r.first === i && !samePoints(r.points, x.points);
+        return !!r && r.first === i && !samePoints(r.points, x.points) && changed(r.points, x.points, grid.step);
       });
     const r = regions[seeded.length];
     const region = r && r.first < seeded.length ? regions[r.first]! : r;
@@ -74,5 +74,22 @@ export function traceLasso<T extends { seed: Vec2; points: Vec2[] }>(grid: Trace
     cut,
   };
 }
+
+/**
+ * Whether a realm's outline traced again is another than it was: its area changed by more than a
+ * few of the grid's cells (a line put on the border by it moves its outline by a cell here and
+ * there, which is not a cut), or by a five-hundredth of it.
+ */
+function changed(now: Vec2[], was: Vec2[], step: number): boolean {
+  const a = area(now);
+  const b = area(was);
+  return Math.abs(a - b) > Math.max(16 * step * step, Math.max(a, b) / 500);
+}
+
+const area = (pts: Vec2[]) => {
+  let s = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  return Math.abs(s) / 2;
+};
 
 const samePoints = (a: Vec2[], b: Vec2[]) => a.length === b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1]);
