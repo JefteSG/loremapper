@@ -786,7 +786,7 @@ export function drawTool(s: Session, source: SourceTool) {
       const lines = (keptBorders(ring) ?? []).map((k) => wrapped(k.points));
       // (the deepest inside first: the fill starts there, away from the lines)
       const at = inner.points.map((p) => ({ ...p, at: [model.geo.wrapX(p.at[0]), p.at[1]] as Vec2 })).sort((p, q) => q.depth - p.depth);
-      const { regionOf, cut } = lassoRegions(lines, at.map((p) => p.at));
+      const { regionOf, cut } = lassoRegions(lines, at.map((p) => p.at), at.map((p) => p.depth));
       realm = { ...realm, busy: false, cut, ...lassoPieces(at, inner.cell, regionOf) };
       showBorderDraft();
     }, 30);

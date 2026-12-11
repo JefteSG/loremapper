@@ -38,12 +38,12 @@ export function fillAt(x: number, y: number): { region: TracedRegion | null; tak
  * The regions a lasso's points fall in (see model/lassoTrace.ts), with the map's borders and the
  * realms filled between them.
  */
-export function lassoRegions(lines: Vec2[][], points: Vec2[]): LassoRegions<Territory> {
+export function lassoRegions(lines: Vec2[][], points: Vec2[], depths?: number[]): LassoRegions<Territory> {
   const model = editor.model;
   if (!model) return { regionOf: () => null, cut: [] };
   const doc = useDoc.getState().doc;
   const seeded = Object.values(doc.territories).filter((x): x is Territory & { seed: Vec2 } => !!x.seed && !x.hidden);
-  return traceLasso(landGrid(model), borderLines(doc.paths), lines, points, seeded);
+  return traceLasso(landGrid(model), borderLines(doc.paths), lines, points, seeded, depths);
 }
 
 const samePoints = (a: Vec2[], b: Vec2[]) => a.length === b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1]);
