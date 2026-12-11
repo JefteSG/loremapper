@@ -9,12 +9,10 @@ import { innerPoints, lassoPieces, nextRealmColor, type LassoPiece } from '../mo
 import type { TracedRegion } from '../model/regionTrace';
 import { routeThrough, type BorderFollow } from '../model/borderRoute';
 import type { DraftLeg } from '../render/OverlayLayer';
-import { autoWay } from '../model/autoLeg';
-import { coastFrom, type CoastFrom } from '../model/coastRoute';
-import { nearestRiver, riverFrom, riverNetOf, type RiverFrom, type RiverNetLines } from '../model/riverWay';
-import { fillLand, shoreAt } from '../terrain/realmLand';
+import { BorderWays, crestSoFar } from '../terrain/borderWays';
+import { fillLand } from '../terrain/realmLand';
 import { askedMode, closedRing, keptBorders, otherWay, pending, type BorderDraft, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
-import { askFinalCrest, crestKey, finalCrest, previewCrest } from '../terrain/crestWays';
+import { askFinalCrest, crestKey } from '../terrain/crestWays';
 import type { BorderEnd } from '../model/borderSnap';
 import { endRef } from '../model/borderJunctions';
 import { borderLine, roundSpan, snapBorderPoint, snapMarkOf } from '../editor/borderEnds';
@@ -579,110 +577,17 @@ export function drawTool(s: Session, source: SourceTool) {
   /** The mode the next piece of a border is led by (the Border tool's choice, set by the keys 1 to 4 or Tab). */
   const legMode = (): BorderFollow => useEditor.getState().pathDefaults.border.follow;
 
-  /** How far, in map cells, a border led along a river may stand off the river's line, its points thinned. */
-  const RIVER_WAY_TOLERANCE = 0.2;
-
-  /** The rivers a border may be led along, as one net, made anew only when the map's lines change. */
-  let rivers: { paths: object; net: RiverNetLines } | null = null;
-  function riverNetNow(): RiverNetLines {
-    const paths = useDoc.getState().doc.paths;
-    if (rivers?.paths !== paths) {
-      const lines = Object.values(paths).filter((p) => p.kind === 'river' && !p.hidden && p.points.length >= 2).map((p) => riverCurve(p.points));
-      rivers = { paths, net: riverNetOf(lines) };
-    }
-    return rivers.net;
-  }
+  /** The ways of a border's pieces on the map's land (see terrain/borderWays.ts), kept from one move of the pointer to the next; made anew for another map. */
+  let waysOn: BorderWays | null = null;
+  const ways = (): BorderWays => (waysOn?.model === editor.model ? waysOn : (waysOn = new BorderWays(editor.model!)));
+  const docPaths = () => useDoc.getState().doc.paths;
 
   /** The point of a river a border's point near (x, y) is put on, along a river (none: no river near). */
-  function riverPoint(x: number, y: number): Vec2 | null {
-    const model = editor.model!;
-    const on = nearestRiver(riverNetNow(), [x, y], riverSnapRadius(editor.zoom), model.height.wrap ? model.W : undefined);
-    return on ? [on.at[0] + on.shift, on.at[1]] : null;
-  }
-
-  /** The ways along the rivers from the last point put, worked out once and kept while the pointer moves (till the rivers change). */
-  let along: { a: Vec2; net: RiverNetLines; reach: number; from: RiverFrom | null; shift: number } | null = null;
-  function riverWay(a: Vec2, b: Vec2): Vec2[] | null {
-    const model = editor.model!;
-    const net = riverNetNow();
-    const span = model.height.wrap ? model.W : undefined;
-    const reach = riverSnapRadius(editor.zoom);
-    if (!along || along.a[0] !== a[0] || along.a[1] !== a[1] || along.net !== net || along.reach !== reach) {
-      const on = nearestRiver(net, a, reach, span);
-      along = { a, net, reach, from: on ? riverFrom(net, on) : null, shift: on?.shift ?? 0 };
-    }
-    const to = along.from ? nearestRiver(net, b, reach, span) : null;
-    const way = to && along.from!.wayTo(to);
-    if (!way) return null;
-    // (the way as the rivers' lines have it, moved by whole rounds of the map to lie by the first point)
-    const pts = way.map(([x, y]) => [x + along!.shift, y] as Vec2);
-    if (span) for (let i = 1; i < pts.length; i++) pts[i] = [nearX(model.geo, pts[i - 1][0], pts[i][0]), pts[i][1]];
-    const out: Vec2[] = [a];
-    for (const p of [...pts, b]) {
-      const q = out[out.length - 1];
-      if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-6) out.push(p);
-    }
-    // (the rivers' lines are dense, a point every few tenths of a cell: kept as far as a fifth of a cell off them)
-    return simplifyPath(out, RIVER_WAY_TOLERANCE);
-  }
+  const riverPoint = (x: number, y: number): Vec2 | null => ways().riverPoint(docPaths(), [x, y], riverSnapRadius(editor.zoom));
 
   /** The piece from `a` to `b` in mode `mode`, as far as it is known now (a crest's final way, if it is worked out; its coarse way if not). */
   function legOf(a: Vec2, b: Vec2, mode: BorderFollow, _preview: boolean): Leg {
-    const model = editor.model!;
-    if (mode === 'ridge') {
-      const known = finalCrest(model, a, b);
-      return { mode, to: b, points: known ?? previewCrest(model, a, b), final: !!known };
-    }
-    // (along a river: the way along the rivers from the river by one point to the river by the other; none, straight)
-    if (mode === 'river') {
-      const way = riverWay(a, b);
-      return { mode, to: b, points: way ?? [a, b], final: true, ways: way ? [way] : [] };
-    }
-    // (along the shore: the shorter way round shown, or the other if it was asked; none, straight)
-    if (mode === 'coast') {
-      const ways = shoreFrom(a)?.ways(b) ?? [];
-      const way = coastOther && ways.length > 1 ? 1 : 0;
-      return { mode, to: b, points: ways[way] ?? [a, b], final: true, ways, way };
-    }
-    // (automatic: the shore, a river or a crest between the points, the first that holds, else straight; Alt held, straight)
-    if (mode === 'auto') return autoLeg(a, b);
-    return { mode, to: b, points: [a, b], final: mode === 'free' };
-  }
-
-  /** The piece from `a` to `b` in the automatic mode: led along the feature found between them, in its style. */
-  function autoLeg(a: Vec2, b: Vec2): Leg {
-    const model = editor.model!;
-    if (s.alt) return { mode: 'free', to: b, points: [a, b], final: true, auto: true };
-    // (along the shore only from past the shore to past the shore, as in mode 4: a point on the land by it takes no shore)
-    const wet = shoreAt(model);
-    let ways: Vec2[][] = [];
-    let crestFinal = true;
-    const pick = autoWay(a, b, {
-      coast: () => {
-        if (wet(a[0], a[1]) || wet(b[0], b[1])) return null;
-        ways = shoreFrom(a)?.ways(b) ?? [];
-        return ways[0] ?? null;
-      },
-      river: () => riverWay(a, b),
-      ridge: () => {
-        const known = finalCrest(model, a, b);
-        crestFinal = !!known;
-        return known ?? previewCrest(model, a, b);
-      },
-      heightAt: (x, y) => model.landHeightAt(model.geo.wrapX(x), y),
-    });
-    if (pick.feature === 'coast') return { mode: 'coast', to: b, points: pick.points, final: true, ways, way: 0, auto: true };
-    if (pick.feature === 'ridge') return { mode: 'ridge', to: b, points: pick.points, final: crestFinal, auto: true };
-    return { mode: pick.feature, to: b, points: pick.points, final: true, auto: true };
-  }
-
-  /** The shore walked from the last point put, kept while the pointer moves (till the land changes). */
-  let shore: { a: Vec2; rev: string; from: CoastFrom | null } | null = null;
-  function shoreFrom(a: Vec2): CoastFrom | null {
-    const model = editor.model!;
-    const rev = `${model.revision.height},${model.revision.lake},${model.seaLevel}`;
-    if (!shore || shore.a[0] !== a[0] || shore.a[1] !== a[1] || shore.rev !== rev) shore = { a, rev, from: coastFrom(fillLand(model), a, { shoreAt: shoreAt(model) }) };
-    return shore.from;
+    return ways().leg(docPaths(), a, b, mode, { riverReach: riverSnapRadius(editor.zoom), crest: crestSoFar(editor.model!), otherWay: coastOther, straight: s.alt });
   }
 
   /** Whether the final way between two points is still wanted by the border being drawn. */
