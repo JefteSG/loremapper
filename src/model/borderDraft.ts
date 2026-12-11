@@ -18,7 +18,12 @@ export interface Leg {
   /** Along the shore: the ways round it (the shorter first), and which of them is shown. Along a river: its way, or none if no river joins the points. */
   ways?: Vec2[][];
   way?: number;
+  /** Led in the automatic mode: its mode the feature found between its points. */
+  auto?: boolean;
 }
+
+/** The mode a piece was asked in: the automatic one, or its own. */
+export const askedMode = (leg: Leg): LegMode | 'auto' => (leg.auto ? 'auto' : leg.mode);
 
 /** A piece along the shore shown the other way round, if there is one. True: it was. */
 export function otherWay(leg: Leg): boolean {
@@ -44,11 +49,11 @@ const same = (a: Vec2, b: Vec2) => a[0] === b[0] && a[1] === b[1];
  * ends there in the same mode and may be kept as it is (a river's is worked out only when the point
  * is put), else the one `legOf` gives. The piece is returned (none for the first point).
  */
-export function putPoint<E>(d: BorderDraft<E>, at: Vec2, end: E | null, mode: LegMode, live: Leg | null, legOf: (a: Vec2, b: Vec2, mode: LegMode) => Leg): Leg | null {
+export function putPoint<E, M extends LegMode | 'auto'>(d: BorderDraft<E>, at: Vec2, end: E | null, mode: M, live: Leg | null, legOf: (a: Vec2, b: Vec2, mode: M) => Leg): Leg | null {
   let leg: Leg | null = null;
   if (d.points.length) {
     const a = d.points[d.points.length - 1];
-    leg = live && same(live.to, at) && live.mode === mode && (mode !== 'river' || live.final) ? live : legOf(a, at, mode);
+    leg = live && same(live.to, at) && askedMode(live) === mode && (mode !== 'river' || live.final) ? live : legOf(a, at, mode);
     d.legs.push(leg);
   }
   d.points.push(at);

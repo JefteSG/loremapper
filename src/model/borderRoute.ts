@@ -5,7 +5,8 @@ import { routeRidge } from './ridgeRoute';
 
 /** What a border drawn from point to point keeps to between the points. */
 /** How a border's piece is led: as drawn, along the crest, along a river, or along the shore (no border there: the realm ends at the sea). */
-export type BorderFollow = 'free' | 'ridge' | 'river' | 'coast';
+/** How a border's pieces are led: as drawn, along a crest, a river or the shore, or the feature found between their points (auto). */
+export type BorderFollow = 'free' | 'ridge' | 'river' | 'coast' | 'auto';
 
 export interface RouteLand {
   w: number;
@@ -110,7 +111,7 @@ export function routeBorder(land: RouteLand, a: Vec2, b: Vec2, follow: 'ridge' |
 
 /** A border through `points`, each stretch between two of them routed. */
 export function routeThrough(land: RouteLand, points: Vec2[], follow: BorderFollow, rivers: Vec2[][] = []): Vec2[] {
-  if (follow === 'free' || follow === 'coast' || points.length < 2) return points;
+  if (follow === 'free' || follow === 'coast' || follow === 'auto' || points.length < 2) return points;
   const out: Vec2[] = [points[0]];
   for (let i = 1; i < points.length; i++) out.push(...routeBorder(land, points[i - 1], points[i], follow, rivers).slice(1));
   return out;

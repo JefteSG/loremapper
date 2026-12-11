@@ -197,7 +197,7 @@ export function keyboard(s: Session, look: PointerLook, draw: DrawTool, measure:
       draw.flipCoast();
       return;
     }
-    const modes = ['free', 'ridge', 'river', 'coast'] as const;
+    const modes = ['free', 'ridge', 'river', 'coast', 'auto'] as const;
     const now = modes.indexOf(st.pathDefaults.border.follow);
     const follow = k === 'Tab' ? modes[(now + (e.shiftKey ? modes.length - 1 : 1)) % modes.length] : modes[Number(k) - 1];
     e.preventDefault();
@@ -242,7 +242,7 @@ export function keyboard(s: Session, look: PointerLook, draw: DrawTool, measure:
     if (k === '[' || k === ']' || k === '{' || k === '}') return resize(e, st, k);
     if (st.tool === 'paint' && /^[1-8]$/.test(k)) return pickBiome(st, k);
     // (the Border tool: 1 to 4 choose how the next piece is led; Tab, while a border is drawn, the next of them)
-    if (st.tool === 'border' && (/^[1-4]$/.test(k) || (k === 'Tab' && draw.draft))) return pickFollow(e, st, k);
+    if (st.tool === 'border' && (/^[1-5]$/.test(k) || (k === 'Tab' && draw.draft))) return pickFollow(e, st, k);
     if ((st.tool === 'building' || (st.tool === 'select' && (st.buildingPick.length || st.plot))) && turnKey(e)) return;
     const tool = TOOL_KEYS[k.toLowerCase()];
     if (tool && !e.altKey) {

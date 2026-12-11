@@ -9,10 +9,11 @@ import { innerPoints, lassoPieces, nextRealmColor, type LassoPiece } from '../mo
 import type { TracedRegion } from '../model/regionTrace';
 import { routeThrough, type BorderFollow } from '../model/borderRoute';
 import type { DraftLeg } from '../render/OverlayLayer';
+import { autoWay } from '../model/autoLeg';
 import { coastFrom, type CoastFrom } from '../model/coastRoute';
 import { nearestRiver, riverFrom, riverNetOf, type RiverFrom, type RiverNetLines } from '../model/riverWay';
 import { fillLand, shoreAt } from '../terrain/realmLand';
-import { closedRing, keptBorders, otherWay, pending, type BorderDraft, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
+import { askedMode, closedRing, keptBorders, otherWay, pending, type BorderDraft, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
 import { askFinalCrest, crestKey, finalCrest, previewCrest } from '../terrain/crestWays';
 import type { BorderEnd } from '../model/borderSnap';
 import { endRef } from '../model/borderJunctions';
@@ -587,7 +588,36 @@ export function drawTool(s: Session, source: SourceTool) {
       const way = coastOther && ways.length > 1 ? 1 : 0;
       return { mode, to: b, points: ways[way] ?? [a, b], final: true, ways, way };
     }
+    // (automatic: the shore, a river or a crest between the points, the first that holds, else straight; Alt held, straight)
+    if (mode === 'auto') return autoLeg(a, b);
     return { mode, to: b, points: [a, b], final: mode === 'free' };
+  }
+
+  /** The piece from `a` to `b` in the automatic mode: led along the feature found between them, in its style. */
+  function autoLeg(a: Vec2, b: Vec2): Leg {
+    const model = editor.model!;
+    if (s.alt) return { mode: 'free', to: b, points: [a, b], final: true, auto: true };
+    // (along the shore only from past the shore to past the shore, as in mode 4: a point on the land by it takes no shore)
+    const wet = shoreAt(model);
+    let ways: Vec2[][] = [];
+    let crestFinal = true;
+    const pick = autoWay(a, b, {
+      coast: () => {
+        if (wet(a[0], a[1]) || wet(b[0], b[1])) return null;
+        ways = shoreFrom(a)?.ways(b) ?? [];
+        return ways[0] ?? null;
+      },
+      river: () => riverWay(a, b),
+      ridge: () => {
+        const known = finalCrest(model, a, b);
+        crestFinal = !!known;
+        return known ?? previewCrest(model, a, b);
+      },
+      heightAt: (x, y) => model.landHeightAt(model.geo.wrapX(x), y),
+    });
+    if (pick.feature === 'coast') return { mode: 'coast', to: b, points: pick.points, final: true, ways, way: 0, auto: true };
+    if (pick.feature === 'ridge') return { mode: 'ridge', to: b, points: pick.points, final: crestFinal, auto: true };
+    return { mode: pick.feature, to: b, points: pick.points, final: true, auto: true };
   }
 
   /** The shore walked from the last point put, kept while the pointer moves (till the land changes). */
@@ -622,7 +652,7 @@ export function drawTool(s: Session, source: SourceTool) {
     if (!draft?.points.length) return;
     const a = draft.points[draft.points.length - 1];
     const mode = legMode();
-    if (!live || live.to[0] !== to[0] || live.to[1] !== to[1] || live.mode !== mode) live = legOf(a, to, mode, true);
+    if (!live || live.to[0] !== to[0] || live.to[1] !== to[1] || askedMode(live) !== mode) live = legOf(a, to, mode, true);
     if (idle) clearTimeout(idle);
     const leg = live;
     idle = leg.final ? null : setTimeout(() => refine(a, leg), IDLE_MS);
@@ -700,6 +730,15 @@ export function drawTool(s: Session, source: SourceTool) {
     return ways.length > 1 ? `${name} · ${t('4 again: the other way round')}` : name;
   }
 
+  /** What is written by the pointer in the automatic mode: the feature the piece to it follows, and the key that leads it so by hand. */
+  function autoLabel(): string {
+    const found = live?.auto ? live.mode : null;
+    if (found === 'coast') return t('Auto (5): along the shore, no border there · 1 straight');
+    if (found === 'river') return t('Auto (5): along a river · 1 straight');
+    if (found === 'ridge') return t('Auto (5): along the crest · 1 straight');
+    return t('Auto (5): straight, no shore, river or crest here');
+  }
+
   /** What is written by the pointer for a piece along a river: whether the rivers join its points. */
   function riverLabel(): string {
     const name = t('Along a river (3)');
@@ -709,7 +748,7 @@ export function drawTool(s: Session, source: SourceTool) {
   /** What is written by the pointer while a border is drawn: the mode of the piece to it, and whether a way is being worked out. */
   function legLabel(): string {
     const mode = legMode();
-    const name = mode === 'ridge' ? t('Along the crest (2)') : mode === 'river' ? riverLabel() : mode === 'coast' ? coastLabel() : t('As drawn (1)');
+    const name = mode === 'auto' ? autoLabel() : mode === 'ridge' ? t('Along the crest (2)') : mode === 'river' ? riverLabel() : mode === 'coast' ? coastLabel() : t('As drawn (1)');
     const busy = !!draft?.legs.some((l) => !l.final) || (live?.mode === 'ridge' && !live.final);
     if (waiting && busy) return t('Working out the crest: press Enter again once it is drawn');
     if (shown) {

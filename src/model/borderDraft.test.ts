@@ -160,4 +160,18 @@ describe('a border cut where it goes along the shore', () => {
     putPoint(d, [20, 0], 'shore', 'coast', null, coastOf);
     expect(keptBorders(d)).toBeNull();
   });
+
+  it('in the automatic mode, keeps the piece shown to the pointer, led along the feature found, and cuts the border where it was the shore', () => {
+    const d = newDraft<string>();
+    const auto = (a: Vec2, b: Vec2, mode: LegMode | 'auto'): Leg => (mode === 'auto' ? { mode: 'coast', to: b, points: [a, [a[0], a[1] + 4], b], final: true, auto: true } : legOf(a, b, mode));
+    putPoint(d, [0, 0], 'shore', 'free', null, auto);
+    putPoint(d, [10, 0], 'shore', 'free', null, auto);
+    const live = auto([10, 0], [20, 0], 'auto');
+    expect(putPoint(d, [20, 0], 'shore', 'auto', live, auto)).toBe(live);
+    // (asked as drawn now, the piece shown in the automatic mode is not kept: worked out anew)
+    const shown = auto([20, 0], [30, 0], 'auto');
+    expect(putPoint(d, [30, 0], null, 'free', shown, auto)).not.toBe(shown);
+    expect(d.legs.map((l) => l.mode)).toEqual(['free', 'coast', 'free']);
+    expect(keptBorders(d)?.map((b) => b.points)).toEqual([[[0, 0], [10, 0]], [[20, 0], [30, 0]]]);
+  });
 });
