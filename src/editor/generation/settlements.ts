@@ -1,4 +1,5 @@
 import { mulberry32, simplifyPath, uid } from '../../core/math';
+import { REALM_COLORS } from '../../model/lassoRealm';
 import type { MapObject, Territory, Vec2 } from '../../model/types';
 import { planWorldTowns, type WorldTown } from '../../model/worldTowns';
 import type { GenResult } from '../../terrain/generators/contract';
@@ -25,7 +26,6 @@ const CASTLE_MARK = { asset: 'builtin:castle', great: 0.3, small: 1 };
 const TOWER_MARK = { asset: 'builtin:watchtower', great: 0.16, small: 0.8 };
 
 /** The realms' colours, muted as a map maker washes them. */
-const REALM_COLORS = ['#b5654a', '#5f7fa8', '#7c9a52', '#a8894a', '#8a6aa0', '#4f9a8f', '#a85f7a', '#6d7f8f', '#9a7d5a', '#5a8a6a', '#b07a3a', '#7a6aa8'];
 
 /** What a town's mark carries of what it is (see MapObject.meta): its size, the realm it is of, and its history (JSON, see model/townHistory.ts). */
 export const TOWN_META = { size: 'town', realm: 'realm', history: 'history' } as const;
