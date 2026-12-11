@@ -15,6 +15,17 @@ export interface Leg {
   to: Vec2;
   points: Vec2[];
   final: boolean;
+  /** Along the shore: the ways round it (the shorter first), and which of them is shown. */
+  ways?: Vec2[][];
+  way?: number;
+}
+
+/** A piece along the shore shown the other way round, if there is one. True: it was. */
+export function otherWay(leg: Leg): boolean {
+  if (leg.mode !== 'coast' || !leg.ways || leg.ways.length < 2) return false;
+  leg.way = 1 - (leg.way ?? 0);
+  leg.points = leg.ways[leg.way];
+  return true;
 }
 
 /** The border being drawn: `legs[i]` runs from `points[i]` to `points[i + 1]`; `ends[i]`, what point i was put on. */

@@ -191,6 +191,12 @@ export function keyboard(s: Session, look: PointerLook, draw: DrawTool, measure:
 
   /** The Border tool: a digit picks how the next piece of the border is led (1 as drawn, 2 along the crest, 3 along a river, 4 along the shore); Tab, the next. */
   function pickFollow(e: KeyboardEvent, st: ReturnType<typeof useEditor.getState>, k: string) {
+    // (4 again along the shore, a border being drawn: the piece the other way round the land)
+    if (k === '4' && st.pathDefaults.border.follow === 'coast' && draw.draft) {
+      e.preventDefault();
+      draw.flipCoast();
+      return;
+    }
     const modes = ['free', 'ridge', 'river', 'coast'] as const;
     const now = modes.indexOf(st.pathDefaults.border.follow);
     const follow = k === 'Tab' ? modes[(now + (e.shiftKey ? modes.length - 1 : 1)) % modes.length] : modes[Number(k) - 1];

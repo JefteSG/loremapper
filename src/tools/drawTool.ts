@@ -7,7 +7,9 @@ import { addCrestLine, snapToCrest } from '../editor/ranges';
 import { fillAt } from '../editor/regions';
 import { routeBorder, routeThrough, type BorderFollow } from '../model/borderRoute';
 import type { DraftLeg } from '../render/OverlayLayer';
-import { closedRing, keptBorders, pending, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
+import { coastFrom, type CoastFrom } from '../model/coastRoute';
+import { fillLand } from '../terrain/realmLand';
+import { closedRing, keptBorders, otherWay, pending, putPoint, settle, takeBack, type KeptBorder, type Leg } from '../model/borderDraft';
 import { askFinalCrest, crestKey, finalCrest, previewCrest } from '../terrain/crestWays';
 import type { BorderEnd } from '../model/borderSnap';
 import { endRef } from '../model/borderJunctions';
@@ -72,6 +74,8 @@ export function drawTool(s: Session, source: SourceTool) {
    * pieces final. `waiting`: Enter was pressed while a piece was being worked out.
    */
   let live: Leg | null = null;
+  /** Whether the piece along the shore to the pointer is to go the other way round (4 pressed again), till its point is put. */
+  let coastOther = false;
   /** Whether it was said, this session, that the shore needs not be drawn along. */
   let shoreTold = false;
   let waiting = false;
@@ -459,8 +463,22 @@ export function drawTool(s: Session, source: SourceTool) {
       const land = { w: model.W, h: model.H, seaLevel: model.seaLevel, wrap: model.height.wrap, heightAt: (x: number, y: number) => model.landHeightAt(x, y) };
       return { mode, to: b, points: routeBorder(land, a, b, 'river', riverLines()), final: true };
     }
-    // (along the shore: no border kept there, the piece only shown)
-    return { mode, to: b, points: [a, b], final: mode === 'free' || mode === 'coast' };
+    // (along the shore: the shorter way round shown, or the other if it was asked; none, straight)
+    if (mode === 'coast') {
+      const ways = shoreFrom(a)?.ways(b) ?? [];
+      const way = coastOther && ways.length > 1 ? 1 : 0;
+      return { mode, to: b, points: ways[way] ?? [a, b], final: true, ways, way };
+    }
+    return { mode, to: b, points: [a, b], final: mode === 'free' };
+  }
+
+  /** The shore walked from the last point put, kept while the pointer moves (till the land changes). */
+  let shore: { a: Vec2; rev: string; from: CoastFrom | null } | null = null;
+  function shoreFrom(a: Vec2): CoastFrom | null {
+    const model = editor.model!;
+    const rev = `${model.revision.height},${model.revision.lake},${model.seaLevel}`;
+    if (!shore || shore.a[0] !== a[0] || shore.a[1] !== a[1] || shore.rev !== rev) shore = { a, rev, from: coastFrom(fillLand(model), a) };
+    return shore.from;
   }
 
   /** Whether the final way between two points is still wanted by the border being drawn. */
@@ -512,6 +530,7 @@ export function drawTool(s: Session, source: SourceTool) {
     }
     if (leg && a) refine(a, leg);
     live = null;
+    coastOther = false;
     waiting = false;
   }
 
@@ -534,16 +553,39 @@ export function drawTool(s: Session, source: SourceTool) {
     else if (show) showDraft(draft.points, null);
   }
 
+  /**
+   * 4 pressed again along the shore: the piece to the pointer shown the other way round the land
+   * (else the last piece put along the shore). Said so if there is no other way.
+   */
+  function flipCoast() {
+    if (draft?.tool !== 'border') return;
+    const last = draft.legs.at(-1);
+    const leg = live?.mode === 'coast' ? live : last?.mode === 'coast' ? last : null;
+    if (leg && otherWay(leg)) {
+      if (leg === live) coastOther = !coastOther;
+      showBorderDraft();
+    } else useEditor.getState().notify(t('There is no other way along the shore between these points.'));
+  }
+
   /** The mode of the next piece chosen (keys 1, 2, 3 or Tab, or the tool's options): the piece to the pointer shown in it. */
   function modeChanged() {
     if (draft?.tool !== 'border' || !live) return;
     liveTo(live.to);
   }
 
+  /** What is written by the pointer for a piece along the shore: no border there, and the ways round. */
+  function coastLabel(): string {
+    const name = t('Along the shore (4): no border there');
+    const ways = live?.mode === 'coast' ? live.ways : undefined;
+    if (!ways) return name;
+    if (!ways.length) return `${name} · ${t('no shore joins these points')}`;
+    return ways.length > 1 ? `${name} · ${t('4 again: the other way round')}` : name;
+  }
+
   /** What is written by the pointer while a border is drawn: the mode of the piece to it, and whether a way is being worked out. */
   function legLabel(): string {
     const mode = legMode();
-    const name = mode === 'ridge' ? t('Along the crest (2)') : mode === 'river' ? t('Along a river (3)') : mode === 'coast' ? t('Along the shore (4): no border there') : t('As drawn (1)');
+    const name = mode === 'ridge' ? t('Along the crest (2)') : mode === 'river' ? t('Along a river (3)') : mode === 'coast' ? coastLabel() : t('As drawn (1)');
     const busy = !!draft?.legs.some((l) => !l.final) || (live?.mode === 'ridge' && !live.final);
     if (waiting) return t('Working out the crest: press Enter again once it is drawn');
     return busy ? `${name} · ${t('working out the crest…')}` : name;
@@ -590,6 +632,7 @@ export function drawTool(s: Session, source: SourceTool) {
   function cancelDraft() {
     draft = null;
     live = null;
+    coastOther = false;
     waiting = false;
     if (idle) clearTimeout(idle);
     idle = null;
@@ -795,6 +838,7 @@ export function drawTool(s: Session, source: SourceTool) {
     cancelDraft,
     popPoint,
     modeChanged,
+    flipCoast,
   };
 }
 
