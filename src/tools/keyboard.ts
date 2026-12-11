@@ -115,6 +115,12 @@ export function keyboard(s: Session, look: PointerLook, draw: DrawTool, measure:
       st.set({ plotInHand: false });
       return;
     }
+    // (a stretch of a border picked to be drawn again: let go of, with its draft)
+    if (st.stretch) {
+      if (draw.draft) draw.cancelDraft();
+      st.set({ stretch: null });
+      return;
+    }
     if (draw.draft) draw.cancelDraft();
     else if (s.tool === 'measure') measure.clearMeasure();
     // (working inside a detail area: Esc leaves it, once nothing is selected)

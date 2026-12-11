@@ -93,6 +93,14 @@ export function selectTool(s: Session, look: PointerLook, building: BuildingTool
           return;
         }
       }
+      // (Shift on a point of the border selected: the stretch to draw again, its first point, then its last)
+      if (ref.kind === 'path' && e.shiftKey && doc.paths[ref.id]?.kind === 'border' && !doc.paths[ref.id].locked) {
+        const vi = hitVertex(ctx.geo, doc.paths[ref.id].points, x, y, ctx.zoom);
+        if (vi >= 0) {
+          pickStretch(ref.id, vi);
+          return;
+        }
+      }
       if ((ref.kind === 'path' || ref.kind === 'territory') && !e.shiftKey) {
         const item = ref.kind === 'path' ? doc.paths[ref.id] : doc.territories[ref.id];
         if (item && !item.locked) {
@@ -158,6 +166,22 @@ export function selectTool(s: Session, look: PointerLook, building: BuildingTool
     }
     const movable = next.filter((r) => r.kind !== 'peak');
     if (movable.length) s.drag = moving({ start: [x, y], base: doc, refs: movable, moved: false, key, toggle });
+  }
+
+  /**
+   * A point of the border selected picked for the stretch to draw again: its first point, or, the
+   * first picked, its last (the same point again: picked anew). The app says what comes next.
+   */
+  function pickStretch(id: string, vi: number) {
+    const st = useEditor.getState();
+    const now = st.stretch;
+    if (now && now.id === id && now.to === null && now.from !== vi) {
+      st.set({ stretch: { id, from: now.from, to: vi } });
+      st.notify(t('Stretch picked: with the Border tool (N), draw it again from the filled point; click the ringed one to end. Esc lets it go.'));
+      return;
+    }
+    st.set({ stretch: { id, from: vi, to: null } });
+    st.notify(t('First point of the stretch: Shift-click another point of this border.'));
   }
 
   /** Nothing selected or picked any more: no line, symbol or realm, no building, no plot. */

@@ -67,6 +67,8 @@ export interface OverlayState {
   areaDraft: { x: number; y: number; w: number; h: number; ok: boolean; text: string } | null;
   /** While working inside a detail area: its frame; the world around it is dimmed. */
   dim: { x: number; y: number; w: number; h: number } | null;
+  /** The stretch of a border picked to be drawn again: its line, its first point and its last, once picked. */
+  stretch: { line: Vec2[]; a: Vec2; b: Vec2 | null } | null;
 }
 
 /** An area smaller than this on screen (px) is marked by a dot, so it can be found from afar. */
@@ -123,7 +125,7 @@ export class OverlayLayer implements WorldLayer {
     fill: '#ffffff',
     stroke: { color: '#1b1612', width: 3.5, join: 'round' },
   });
-  state: OverlayState = { brush: null, draft: null, measure: null, marquee: null, hover: null, stampPreview: null, region: null, crests: null, snap: null, snapMark: null, sources: null, waterPreview: null, areas: { show: false, active: null, hover: null, handles: false }, areaDraft: null, dim: null };
+  state: OverlayState = { brush: null, draft: null, measure: null, marquee: null, hover: null, stampPreview: null, region: null, crests: null, snap: null, snapMark: null, sources: null, waterPreview: null, areas: { show: false, active: null, hover: null, handles: false }, areaDraft: null, dim: null, stretch: null };
   private doc: MapDocument | null = null;
   private selection: SelectionRef[] = [];
   private dirty = true;
@@ -431,6 +433,18 @@ export class OverlayLayer implements WorldLayer {
         g.circle(x, y, 6 * px).fill({ color: 0x2f6f9f, alpha: 1 }).stroke({ width: 2 * px, color: 0xffffff, alpha: 0.95 });
         g.circle(x - 1.6 * px, y - 1.6 * px, 1.6 * px).fill({ color: 0xffffff, alpha: 0.8 });
       }
+    }
+    // the stretch of a border picked to be drawn again: the accent along it, over a light edge; its first point filled, its last ringed
+    if (s.stretch) {
+      const { line, a, b } = s.stretch;
+      if (line.length >= 2) {
+        strokePolyline(g, line);
+        g.stroke({ width: 7 * px, color: 0xffffff, alpha: 0.7, cap: 'round', join: 'round' });
+        strokePolyline(g, line);
+        g.stroke({ width: 3.5 * px, color: ACCENT, alpha: 1, cap: 'round', join: 'round' });
+      }
+      g.circle(a[0], a[1], 6 * px).fill({ color: ACCENT, alpha: 1 }).stroke({ width: 2 * px, color: 0xffffff, alpha: 1 });
+      if (b) g.circle(b[0], b[1], 6 * px).fill({ color: 0xffffff, alpha: 0.95 }).stroke({ width: 2.5 * px, color: ACCENT, alpha: 1 });
     }
     // borders' ends left loose by a border deleted: a red ring crossed, until they are put on something again
     if (this.doc && this.doc.systemLayers[pathLayerOf('border')].visible)

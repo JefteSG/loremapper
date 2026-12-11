@@ -338,6 +338,8 @@ function toolController() {
     syncCrests: draw.syncCrests,
     /** The mode of the border's next piece changed (keys or the tool's options): the piece to the pointer shown in it. */
     borderModeChanged: draw.modeChanged,
+    /** Show the stretch of a border picked to be drawn again, or let go of it (its border no longer selected, or gone). */
+    syncStretch: draw.syncStretch,
     /** Update the pointer's look (e.g. when placing the tracing picture starts or ends). */
     refreshCursor: look.updateCursorStyle,
     /** Re-label the measurement (e.g. after the display units changed). */
@@ -348,6 +350,7 @@ function toolController() {
 useDoc.subscribe((s, prev) => {
   if (s.doc.ranges !== prev.doc.ranges) tools.syncCrests();
   if (s.doc.sources !== prev.doc.sources) tools.syncSources();
+  if (s.doc.paths !== prev.doc.paths) tools.syncStretch();
 });
 
 export const tools = toolController();
@@ -358,6 +361,7 @@ i18n.on('languageChanged', () => tools.refreshMeasure());
 useEditor.subscribe((s, prev) => {
   if (s.units !== prev.units) tools.refreshMeasure();
   if (s.pathDefaults.border.follow !== prev.pathDefaults.border.follow) tools.borderModeChanged();
+  if (s.stretch !== prev.stretch || s.selection !== prev.selection) tools.syncStretch();
   if (s.tool !== prev.tool || s.rangeMode !== prev.rangeMode || s.activeRange !== prev.activeRange) tools.syncCrests();
   if (s.tool !== prev.tool || s.riverMode !== prev.riverMode || s.activeSource !== prev.activeSource || s.selection !== prev.selection) tools.syncSources();
   if (s.tool !== prev.tool || s.riverMode !== prev.riverMode) tools.clearPreview();

@@ -17,7 +17,9 @@ import { askedMode, closedRing, keptBorders, otherWay, pending, type BorderDraft
 import { askFinalCrest, crestKey, finalCrest, previewCrest } from '../terrain/crestWays';
 import type { BorderEnd } from '../model/borderSnap';
 import { endRef } from '../model/borderJunctions';
-import { snapBorderPoint, snapMarkOf } from '../editor/borderEnds';
+import { borderLine, roundSpan, snapBorderPoint, snapMarkOf } from '../editor/borderEnds';
+import { settleOn } from '../model/borderJunctions';
+import { replaceStretch } from '../model/borderStretch';
 import { history } from '../model/history';
 import { pathLayerOf } from '../model/layers';
 import { mapSpan } from '../model/names';
@@ -67,7 +69,16 @@ export function drawTool(s: Session, source: SourceTool) {
    * Draft for click-to-add drawing (paths, territories). `on`: for each point of a road, the road it
    * was put on (none: put freely); `ends`: for each point of a border, what it was put on.
    */
-  let draft: { tool: ToolId; points: Vec2[]; on: (string | null)[]; ends: (BorderEnd | null)[]; legs: Leg[] } | null = null;
+  let draft: { tool: ToolId; points: Vec2[]; on: (string | null)[]; ends: (BorderEnd | null)[]; legs: Leg[]; redraw?: Redraw } | null = null;
+
+  /** A stretch of a border drawn again: the border, its two points (by their places in it) and where they stand. */
+  interface Redraw {
+    id: string;
+    from: number;
+    to: number;
+    a: Vec2;
+    b: Vec2;
+  }
 
   /**
    * A border is drawn piece by piece: between each two of its points a piece led as its mode says
@@ -158,6 +169,14 @@ export function drawTool(s: Session, source: SourceTool) {
 
   /** The free pointer: the draft runs on to it, and where a line's end would snap is marked. */
   function hover(x: number, y: number) {
+    // (a stretch of a border picked to be drawn again: the Border tool draws it from its first point)
+    if (s.tool === 'border' && !draft) beginRedraw();
+    const endB = s.tool === 'border' ? redrawEnd(x, y) : null;
+    if (endB) {
+      liveTo(endB);
+      showCloseMark(endB, t('Click to end the stretch here'));
+      return;
+    }
     // (a road laid straight: its next corner where the guides lead it, they shown, with the length of the piece)
     if (straight()) {
       const px = draft ? nearX(editor.model!.geo, draft.points[0][0], x) : x;
@@ -258,7 +277,7 @@ export function drawTool(s: Session, source: SourceTool) {
    * close the ring there (three points put at least, so the ring has a side).
    */
   function ringClose(x: number, y: number): Vec2 | null {
-    if (draft?.tool !== 'border' || draft.points.length < 3) return null;
+    if (draft?.tool !== 'border' || draft.points.length < 3 || draft.redraw) return null;
     const f = draft.points[0];
     return Math.hypot(nearX(editor.model!.geo, f[0], x) - f[0], y - f[1]) * editor.zoom <= BORDER_SNAP_PX ? f : null;
   }
@@ -267,10 +286,10 @@ export function drawTool(s: Session, source: SourceTool) {
   const ringClosed = () => draft?.tool === 'border' && closedRing(draft);
 
   /** The mark that a click closes the ring, on the border's first point. */
-  function showCloseMark(at: Vec2) {
+  function showCloseMark(at: Vec2, label = t('Click to close the ring')) {
     const prev = s.overlay().state;
     if (prev.snapMark?.kind === 'close' && prev.snap === at) return;
-    s.overlay().set({ snap: at, snapMark: { kind: 'close', label: t('Click to close the ring') } });
+    s.overlay().set({ snap: at, snapMark: { kind: 'close', label } });
     editor.requestRender();
   }
 
@@ -394,6 +413,20 @@ export function drawTool(s: Session, source: SourceTool) {
       // (a border led along a crest or a river is drawn roughly: the line between its points is found on the land)
       const loose = tool === 'border' && useEditor.getState().pathDefaults.border.follow !== 'free';
       const pts = traced(tool) ? keepTraced(d.points, tool === 'territory') : simplifyPath(d.points, (loose ? 14 : 2.2) / editor.zoom);
+      // (a stretch drawn again in one stroke: its points put after those put already, the stroke let go by the last point of the stretch ending it)
+      if (tool === 'border' && draft?.tool === 'border' && draft.redraw) {
+        const rd = draft.redraw;
+        const geo = editor.model!.geo;
+        const last = pts[pts.length - 1];
+        const ends = Math.hypot(nearX(geo, rd.b[0], last[0]) - rd.b[0], last[1] - rd.b[1]) * editor.zoom <= BORDER_SNAP_PX;
+        const put = ends ? pts.slice(0, -1) : pts;
+        for (const p of put) addPoint([nearX(geo, rd.a[0], p[0]), p[1]], null, null);
+        if (ends) {
+          addPoint(rd.b, null, null);
+          finishDraft();
+        } else showBorderDraft();
+        return;
+      }
       // (a road drawn in one stroke: each of its ends stands on the road it was begun or ended near)
       const on: (string | null)[] = pts.map(() => null);
       // (a border drawn in one stroke: each of its ends on the border or past the shore it was begun or ended near)
@@ -444,6 +477,7 @@ export function drawTool(s: Session, source: SourceTool) {
       return;
     }
     // click mode: add a vertex to the draft
+    if (tool === 'border' && !draft) beginRedraw();
     if (!draft || draft.tool !== tool) draft = { tool, points: [], on: [], ends: [], legs: [] };
     // (a road's point stands on a road near it, and laid straight where the guides lead it)
     const put = tool === 'road' ? roadPoint(draft.points.length ? nearX(editor.model!.geo, draft.points[0][0], d.points[0][0]) : d.points[0][0], d.points[0][1], d.free, draft.points.at(-1) ?? null, draft.points.at(-2) ?? null) : null;
@@ -462,6 +496,13 @@ export function drawTool(s: Session, source: SourceTool) {
       }
     }
     // (a border's first point clicked: the ring is closed on it and kept, as Enter would)
+    // (the last point of a stretch drawn again clicked: the stretch ends there and is kept, as Enter would)
+    const endB = tool === 'border' ? redrawEnd(d.points[0][0], d.points[0][1]) : null;
+    if (endB) {
+      addPoint(endB, null, null);
+      finishDraft();
+      return;
+    }
     const first = tool === 'border' ? ringClose(d.points[0][0], d.points[0][1]) : null;
     if (first) {
       // (closed already, a piece of it still worked out: not closed twice)
@@ -483,6 +524,21 @@ export function drawTool(s: Session, source: SourceTool) {
 
   function finishDraft() {
     const dr = draft;
+    // (a stretch drawn again: ended on its last point, by the piece in the mode chosen if it was not clicked; kept as shown)
+    if (dr?.tool === 'border' && dr.redraw) {
+      const b = dr.redraw.b;
+      const last = dr.points[dr.points.length - 1];
+      if (dr.points.length < 2 || last[0] !== b[0] || last[1] !== b[1]) addPoint(b, null, null);
+      const end = dr.points[dr.points.length - 1];
+      if (end[0] !== b[0] || end[1] !== b[1]) return;
+      if (pending(dr)) {
+        waiting = true;
+        showBorderDraft();
+        return;
+      }
+      commitRedraw(dr, dr.redraw);
+      return;
+    }
     // (a border is kept as it is shown: not while a piece of it is being worked out)
     // (closed round: kept only once its realm is worked out and shown)
     const ring = dr?.tool === 'border' && closedRing(dr) && !pending(dr) ? dr : null;
@@ -759,7 +815,8 @@ export function drawTool(s: Session, source: SourceTool) {
       const part = shown.taken.length ? ` · ${t('{names} keep their land', { names: shown.taken.map((x) => x.name).join(', ') })}` : '';
       return t('Enter keeps the borders and fills the realm') + part;
     }
-    return busy ? `${name} · ${t('working out the crest…')}` : name;
+    const again = draft?.redraw ? ` · ${t('drawing the stretch again: click the ringed point to end')}` : '';
+    return (busy ? `${name} · ${t('working out the crest…')}` : name) + again;
   }
 
   /**
@@ -767,7 +824,7 @@ export function drawTool(s: Session, source: SourceTool) {
    * about to, the pointer on its first point and the piece to it known. Null if open.
    */
   function closedDraft(): BorderDraft<BorderEnd> | null {
-    if (draft?.tool !== 'border') return null;
+    if (draft?.tool !== 'border' || draft.redraw) return null;
     if (closedRing(draft)) return draft;
     const f = draft.points[0];
     if (!live || !f || draft.points.length < 3 || live.to[0] !== f[0] || live.to[1] !== f[1] || !live.final) return null;
@@ -862,6 +919,73 @@ export function drawTool(s: Session, source: SourceTool) {
       },
     });
     track('first_edit');
+  }
+
+  /** The stretch picked to be drawn again, if it is whole and its border is still there with its two points where they were. */
+  function stretchNow(): Redraw | null {
+    const r = useEditor.getState().stretch;
+    if (!r || r.to === null) return null;
+    const p = useDoc.getState().doc.paths[r.id];
+    if (!p || p.kind !== 'border' || p.locked || !p.points[r.from] || !p.points[r.to]) return null;
+    return { id: r.id, from: r.from, to: r.to, a: p.points[r.from], b: p.points[r.to] };
+  }
+
+  /** The Border tool takes up the stretch picked: a draft from its first point. True: one was begun. */
+  function beginRedraw(): boolean {
+    const rd = stretchNow();
+    if (!rd) return false;
+    draft = { tool: 'border', points: [], on: [], ends: [], legs: [], redraw: rd };
+    addPoint(rd.a, null, null);
+    return true;
+  }
+
+  /** The last point of the stretch being drawn again, if the pointer at (x, y) is on it (a point put at least). */
+  function redrawEnd(x: number, y: number): Vec2 | null {
+    const rd = draft?.tool === 'border' ? draft.redraw : undefined;
+    if (!rd || !draft || draft.points.length < 1) return null;
+    return Math.hypot(nearX(editor.model!.geo, rd.b[0], x) - rd.b[0], y - rd.b[1]) * editor.zoom <= BORDER_SNAP_PX ? rd.b : null;
+  }
+
+  /**
+   * The stretch drawn again kept: the border's points between its two put back by the line drawn, in
+   * one step with the borders whose ends stood on it put back on its new line; the border selected.
+   */
+  function commitRedraw(dr: BorderDraft<BorderEnd>, rd: Redraw) {
+    const line = outlineOf(dr);
+    const p = useDoc.getState().doc.paths[rd.id];
+    const st = useEditor.getState();
+    // (the border changed meanwhile, its points not where they were: nothing kept)
+    if (!p || p.points[rd.from] !== rd.a || p.points[rd.to] !== rd.b) {
+      st.notify(t('The border changed meanwhile: pick the stretch again.'));
+      cancelDraft();
+      st.set({ stretch: null });
+      return;
+    }
+    useDoc.getState().commit(t('Draw a stretch again'), (d) => {
+      const q = d.paths[rd.id];
+      if (!q) return {};
+      const after = { ...d.paths, [rd.id]: { ...q, points: replaceStretch(q.points, rd.from, rd.to, line) } };
+      return { paths: { ...after, ...settleOn(d.paths, after, rd.id, borderLine, roundSpan()) } };
+    });
+    cancelDraft();
+    st.set({ stretch: null });
+    st.select([{ kind: 'path', id: rd.id }]);
+  }
+
+  /** The stretch picked shown on the map; let go of if its border is no longer the one selected, or is gone. */
+  function syncStretch() {
+    const st = useEditor.getState();
+    const r = st.stretch;
+    const p = r ? useDoc.getState().doc.paths[r.id] : null;
+    const selected = r && st.selection.length === 1 && st.selection[0].kind === 'path' && st.selection[0].id === r.id;
+    if (r && (!p || p.kind !== 'border' || !p.points[r.from] || (r.to !== null && !p.points[r.to]) || (!selected && !draft?.redraw))) {
+      st.set({ stretch: null });
+      return;
+    }
+    const next = r && p ? { line: r.to === null ? [] : p.points.slice(Math.min(r.from, r.to), Math.max(r.from, r.to) + 1), a: p.points[r.from], b: r.to === null ? null : p.points[r.to] } : null;
+    if (!next && !s.overlay().state.stretch) return;
+    s.overlay().set({ stretch: next });
+    editor.requestRender();
   }
 
   function cancelDraft() {
@@ -1114,6 +1238,7 @@ export function drawTool(s: Session, source: SourceTool) {
     cancelDraft,
     popPoint,
     modeChanged,
+    syncStretch,
     flipCoast,
   };
 }

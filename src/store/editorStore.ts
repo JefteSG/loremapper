@@ -7,6 +7,7 @@ import type { BrushParams } from '../terrain/brushes';
 import type { ResolvedPeak } from '../terrain/peaks';
 import type { BorderStyle, RoadStyle, SelectionRef, TerritoryType, Vec2 } from '../model/types';
 import type { BorderFollow } from '../model/borderRoute';
+import type { Stretch } from '../model/borderStretch';
 import type { BuildingShape } from '../model/buildings';
 import type { PlotUse } from '../model/plots';
 import type { SettlementKind } from '../model/steads';
@@ -213,6 +214,8 @@ interface EditorState {
   referenceEdit: boolean;
   /** River tool: paint water with a brush, draw a river as a path, or place a source and let the water find its way. */
   riverMode: 'brush' | 'path' | 'source';
+  /** The stretch of a border picked (Shift-click two of its points with Select) to be drawn again with the Border tool. */
+  stretch: Stretch | null;
   /** River tool, sources: how much water a new source gives, m³/s. */
   sourceQ: number;
   /** New sources: null follows discharge, a number sets the width in metres. */
@@ -419,6 +422,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   viewProjection: null,
   referenceEdit: false,
   riverMode: 'path',
+  stretch: null,
   sourceQ: 1,
   sourceWidthM: null,
   activeSource: null,
