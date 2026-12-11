@@ -53,7 +53,7 @@ export interface OverlayState {
    * (a diamond), the shore (a ring the colour of water), or its own first point, the ring closed by
    * a click there (two rings). None: the plain mark of a join.
    */
-  snapMark: { kind: 'border' | 'shore' | 'close'; label: string } | null;
+  snapMark: { kind: 'border' | 'shore' | 'close' | 'river'; label: string } | null;
   /** Water sources (the one being edited is active). */
   sources: { at: Vec2; active: boolean }[] | null;
   /** Where the water of a source being placed or moved would go: its courses, and its lakes' cells (corners). */
@@ -450,6 +450,10 @@ export class OverlayLayer implements WorldLayer {
         // (a click there closes the ring: two rings, round the border's first point)
         g.circle(x, y, 9 * px).fill({ color: 0xffffff, alpha: 0.85 }).stroke({ width: 2.2 * px, color: ACCENT, alpha: 1 });
         g.circle(x, y, 4.5 * px).stroke({ width: 2 * px, color: ACCENT, alpha: 1 });
+      } else if (s.snapMark?.kind === 'river') {
+        // (on a river: a ring in the water's colour, its middle on the river's line)
+        g.circle(x, y, 6 * px).stroke({ width: 2.5 * px, color: WATER_MARK, alpha: 1 });
+        g.circle(x, y, 2 * px).fill({ color: WATER_MARK, alpha: 1 });
       } else if (s.snapMark?.kind === 'shore') {
         g.circle(x, y, 7 * px).fill({ color: 0xffffff, alpha: 0.85 }).stroke({ width: 2.5 * px, color: WATER_MARK, alpha: 1 });
         g.circle(x, y, 2.5 * px).fill({ color: WATER_MARK, alpha: 1 });

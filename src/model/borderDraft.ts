@@ -15,7 +15,7 @@ export interface Leg {
   to: Vec2;
   points: Vec2[];
   final: boolean;
-  /** Along the shore: the ways round it (the shorter first), and which of them is shown. */
+  /** Along the shore: the ways round it (the shorter first), and which of them is shown. Along a river: its way, or none if no river joins the points. */
   ways?: Vec2[][];
   way?: number;
 }

@@ -74,7 +74,7 @@ export function PathDefaults({ tool }: { tool: 'river' | 'road' | 'border' }) {
           <Hint>{t('Each piece between two points is led its own way: 1 as drawn, 2 along a crest, 3 along a river, 4 along the shore, Tab the next; Backspace takes back the last point. The piece to the pointer shows its way: a solid line as drawn, brown dashes along a crest, blue dashes along a river, short teal dashes along the shore, dots while the crest is being worked out. Where a piece goes along the shore, the border is cut in two. Enter keeps the border as it is shown.')}</Hint>
           {st.pathDefaults.border.follow === 'ridge' && <Hint>{t('Click a few points along the mountains: between them the border finds the crest itself. Rough strokes will do.')}</Hint>}
           {st.pathDefaults.border.follow === 'coast' && <Hint>{t('Put a point past the shore and another further along it: between them the realm ends at the sea, and no border is kept. The shorter way round the land is shown; press 4 again for the other.')}</Hint>}
-          {st.pathDefaults.border.follow === 'river' && <Hint>{t('Click a point near the river where the border meets it and one where it leaves: between them it follows the water.')}</Hint>}
+          {st.pathDefaults.border.follow === 'river' && <Hint>{t('A point put near a river stands on it (the blue ring). Between two such points the border follows the rivers, through the confluences, from one to the other; if no river joins them, it runs straight.')}</Hint>}
           <Toggle
             label={t('Snap ends to borders and the shore')}
             checked={st.snap.borders}
