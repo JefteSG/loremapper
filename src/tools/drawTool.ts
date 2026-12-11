@@ -974,6 +974,8 @@ export function drawTool(s: Session, source: SourceTool) {
 
   /** The stretch picked shown on the map; let go of if its border is no longer the one selected, or is gone. */
   function syncStretch() {
+    // (asked as the map loads too, before the screen is laid out: nothing to show yet)
+    if (!editor.layers) return;
     const st = useEditor.getState();
     const r = st.stretch;
     const p = r ? useDoc.getState().doc.paths[r.id] : null;
